@@ -45,7 +45,7 @@ SITECUSTOMIZE = textwrap.dedent(
 )
 
 
-def _start(tmp_path: Path) -> subprocess.Popen:
+def _start(tmp_path: Path, virtual: bool = True) -> subprocess.Popen:
     site = tmp_path / "site"
     site.mkdir()
     (site / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
@@ -64,7 +64,7 @@ def _start(tmp_path: Path) -> subprocess.Popen:
             "--headless",
             "--mcp",
             "stdio",
-            "--virtual",
+            *(["--virtual"] if virtual else []),
             "--debug",
         ],
         stdin=subprocess.PIPE,
@@ -104,8 +104,7 @@ class _Wire:
         return self.recv(rid)["result"]
 
 
-def _session(tmp_path: Path) -> _Wire:
-    w = _Wire(_start(tmp_path))
+def _initialize(w: _Wire) -> dict:
     time.sleep(1.0)  # let the stray writes happen before the handshake
     w.send(
         {
@@ -119,8 +118,14 @@ def _session(tmp_path: Path) -> _Wire:
             },
         }
     )
-    w.recv(1)
+    res = w.recv(1)
     w.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    return res
+
+
+def _session(tmp_path: Path) -> _Wire:
+    w = _Wire(_start(tmp_path))
+    _initialize(w)
     res = w.call(2, "device_connect", {"port": "virtual"})
     assert not res.get("isError"), res
     return w
@@ -142,6 +147,26 @@ def test_stdout_is_only_protocol_and_eof_releases_device(tmp_path):
     assert "STRAY python print" in err
     assert "STRAY fd 1 write" in err
     assert "Closing connection" in err
+
+
+def test_handshake_without_device(tmp_path):
+    """What a client does first over ssh, with no device and no --virtual:
+    initialize + tools/list, and nothing but JSON-RPC on stdout."""
+    w = _Wire(_start(tmp_path, virtual=False))
+    init = _initialize(w)["result"]
+    assert init["serverInfo"]["name"]
+    assert "tools" in init["capabilities"]
+    w.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    names = {t["name"] for t in w.recv(2)["result"]["tools"]}
+    assert {"device_connect", "device_info", "sweep_run"} <= names, names
+    w.proc.stdin.close()
+    assert w.proc.wait(timeout=30) == 0
+    rest = w.proc.stdout.read()
+    assert all(line.startswith(b"{") for line in w.lines), w.lines
+    assert rest.strip() == b"", rest
+    err = _stderr(tmp_path)
+    assert "STRAY python print" in err
+    assert "STRAY fd 1 write" in err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
