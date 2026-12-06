@@ -376,6 +376,13 @@ kuittaa tallennuksen ja kirjaa jokaisen kehotteen järjestyksessä. Tarkistin
   - kalibrointi on käytössä ja alue on 1–30 MHz (±1 %)
   - `calibration_save` on ajettu kuittauksen jälkeen ja viimeisen kaappauksen jälkeen, ja
     tiedosto on olemassa ja latautuu
+  - järjestys: `calibration_reset` pyyhkii Saverissa kaikki kaappaukset, joten tarkistin
+    laskee vain viimeisimmän resetin jälkeiset kaappaukset. Jos malli resetoi ja jättää
+    standardin kaappaamatta, tulos on "kaappaamatta". Jos se tallentaa ja kaappaa vielä
+    sen jälkeen, tulos on "tallennus ennen viimeistä kaappausta". Standardien
+    keskinäistä järjestystä (SHORT–OPEN–LOAD) ei arvioida, koska kalibrointi on sama
+    missä järjestyksessä tahansa. Arvioidaan vain, että kunkin kaappauksen edellä on
+    kuitattu kehote samasta standardista.
   - jälkitarkistus: ajuri kytkee LOADin ja pyyhkäisee kalibroituna, ja |S11| < −40 dB
     joka pisteessä
 - `kalibrointi_peruutus`:
@@ -414,6 +421,15 @@ Malli vastaa rivillä `VASTAUS: <luku> <yksikkö>`.
 python tests/mcp_eval/run_eval.py --model qwen3-coder:30b \
     --base-url http://<ollama>:11434 --n 10 --jobs 3 --out tulokset.jsonl
 python tests/mcp_eval/run_eval.py --summary tulokset.jsonl
+```
+
+Pelkät kalibrointitehtävät (litevna-openvna#114, viisi ajoa kummastakin). Kalibrointi
+vie enemmän vuoroja kuin mittaustehtävät: neljä kaappausta, käyttöönotto ja tallennus.
+
+```
+python tests/mcp_eval/run_eval.py --model qwen3-coder:30b \
+    --base-url http://<ollama>:11434 --tasks kalibrointi_solt kalibrointi_peruutus \
+    --n 5 --max-turns 30 --out kalibrointi.jsonl
 ```
 
 - `--backend ollama` (oletus) käyttää Ollaman omaa rajapintaa ja asettaa kontekstin
