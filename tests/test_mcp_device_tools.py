@@ -302,7 +302,7 @@ def test_dangerous_tools_refused_without_allow_device(tmp_path, monkeypatch):
     assert "Laitehuolto" in out[0] and "ei ole sallittu" in out[0]
     assert "--mcp-allow-device" in out[1]
     assert "Laitehuolto" in out[2]
-    assert '"device_control": {"allowed": false' in out[3]
+    assert json.loads(out[3])["device_control"]["allowed"] is False
     sent = window.vna.shell_log
     assert not any(c.startswith(("usb mode", "reset")) for c in sent)
 
@@ -329,7 +329,7 @@ def test_with_allow_device_usb_mode_and_loader_are_sent(tmp_path, monkeypatch):
     assert '"command": "usb mode storage --for 30"' in out[0]
     assert "5–600" in out[1]
     assert '"command": "reset loader"' in out[2]
-    assert '"device_control": {"allowed": true' in out[3]
+    assert json.loads(out[3])["device_control"]["allowed"] is True
 
 
 def test_firmware_deploy_dry_run_by_default(tmp_path, monkeypatch,
