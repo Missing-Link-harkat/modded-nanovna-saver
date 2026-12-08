@@ -240,6 +240,11 @@ class SaverMCP:
                 " Also needs the separate UI-control permission the user "
                 "grants for this device connection."
             )
+        if act.device_permission:
+            risk_text += (
+                " Device maintenance: refused unless Saver was started with "
+                "--mcp-allow-device (test machine only)."
+            )
         self.server.add_tool(
             tool,
             name=act.name,
@@ -420,6 +425,14 @@ class SaverMCP:
                 "voimassa vain nykyiselle laiteyhteydelle ja raukeaa "
                 "yhteyden katketessa tai STOPilla."
             )
+        if act.device_permission and not self.control.device_allowed:
+            log("denied", "laitehuolto ei ole sallittu")
+            raise Refused(
+                "Laitehuolto (flashaus, reset loaderiin, USB-tilan vaihto) ei "
+                "ole sallittu. Lupa annetaan vain testikoneella "
+                "käynnistysvalitsimella --mcp-allow-device (yhdessä "
+                "--headless-valitsimen kanssa). Toimintoa ei tehty."
+            )
         if self._act_lock is None:
             self._act_lock = asyncio.Lock()
         lock = self._act_lock if act.risk is not Risk.READ and act.name not in INTERRUPTS else None
@@ -460,7 +473,7 @@ class SaverMCP:
                 ) from None
             if (not self.control.allowed and act.risk is not Risk.READ) or (
                 act.ui_permission and not self.control.input_allowed
-            ):
+            ) or (act.device_permission and not self.control.device_allowed):
                 log("stopped", "käyttäjä painoi STOP tai laiteyhteys vaihtui")
                 raise Refused("Käyttäjä painoi STOP. AI-ohjaus on pois.")
         except (ActionError, ValueError) as exc:

@@ -133,8 +133,9 @@ kautta, ja tunniste tarvitaan silti. Tunniste vaihtuu joka käynnistyksellä.
 |---|---|---|
 | **read** | tilan ja datan lukeminen, kaaviot, analyysit | aina, kun palvelin on käynnissä |
 | **act** | kytkentä, pyyhkäisy, asetukset, markkerit, kalibrointi | käyttäjä on sallinut AI-ohjauksen |
-| **persist** | tiedostojen tallennus (Touchstone, .cal) | lisäksi käyttäjän kuittaus joka kerta |
-| — | firmware, flashaus, laitteen asetusmuistit | ei MCP:ssä lainkaan |
+| **persist** | tiedostojen tallennus (Touchstone, .cal), `sd_put` | lisäksi käyttäjän kuittaus joka kerta |
+| **laitehuolto** | `firmware_deploy`, `device_reset(target="loader")`, `device_usb_mode` | lisäksi käynnistysvalitsin `--mcp-allow-device` (vain testikone, ks. alla) |
+| — | DFU, valmistajan bootloader, laitteen asetusmuistit | ei MCP:ssä lainkaan |
 
 - **STOP** (paneelin punainen painike tai Ctrl+Shift+S) pysäyttää pyyhkäisyn ja ottaa
   AI-ohjauksen heti pois. Ohjaus pitää sallia uudelleen.
@@ -162,13 +163,14 @@ kautta, ja tunniste tarvitaan silti. Tunniste vaihtuu joka käynnistyksellä.
 
 ## Mitä mallilla on käytössä
 
-**Työkalut** (46) generoidaan toimintorekisteristä (`src/NanoVNASaver/MCP/api.py`, `@action`).
+**Työkalut** (52) generoidaan toimintorekisteristä (`src/NanoVNASaver/MCP/api.py`, `@action`).
 Ryhmät:
 
 - **device**: `device_list_ports`, `device_connect`, `device_disconnect`, `device_info`,
   `device_wait`, `device_set_datapoints`, `device_set_bandwidth`, `device_set_validation`,
   `device_screenshot`, `device_shell`, `device_shell_act`, `device_shell_persist`,
-  `device_input` (ks. alla)
+  `device_input` (ks. alla), `device_reset`, `device_usb_mode`, `sd_list`, `sd_get`, `sd_put`,
+  `firmware_deploy` (ks. "Laitehuolto")
 
 **Laitteen seuranta (litevna-openvna#190).** Kun LiteVNA on kytketty, Saver seuraa sen
 USB-porttipolkua (esim. `1-1`) puolen sekunnin välein (`MCP/device_watch.py`,
@@ -323,6 +325,42 @@ Siksi käyttöliittymätestejä (#109) ei voisi ajaa etänä ilman tätä valits
 Kun lupa on voimassa, paneelissa näkyy koko ajan punainen teksti "LAITTEEN KÄYTTÖLIITTYMÄN OHJAUS PÄÄLLÄ". Ilman lupaa
 `device_input` hylätään (loki: `denied`) eikä laitteelle lähetetä mitään. Jokainen syötetapahtuma kirjataan AI-lokiin kuten
 muutkin toiminnot, ja luvan antaminen ja raukeaminen kirjataan riveillä `ui_control`.
+
+### Laitehuolto: flashaus, reset, USB-tila ja SD-tiedostot (litevna-openvna#191)
+
+**EI MITATTU laitteella.** Työkalut on testattu vain simuloidulla laitteen komentotulkilla ja
+valekäyttöisellä `deploy_fw.py`:llä (`tests/test_mcp_device_tools.py`). Komentojen muoto on
+otettu litevna-openvna:n mainista (`src/protocol/shell.c`, `docs/PROTOCOL.md`, `tools/deploy_fw.py`).
+
+| työkalu | taso | laitteelle | huom. |
+|---|---|---|---|
+| `sd_list(path)` | read | `fs ls [dir]` | |
+| `sd_get(path)` | read | `fs get NAME [OFF]` | enintään 256 KiB, CRC-32 tarkistetaan palakohtaisesti ja kokonaan |
+| `sd_put(file, dest)` | persist | `fs put` / `fs chunk` / `fs done` | vain työhakemiston tiedostoja; virheessä `fs abort` |
+| `device_reset(target)` | act | `reset` | `target="app"` (oletus); sen jälkeen `device_wait("app", expect_change=true)` |
+| `device_reset(target="loader")` | act + laitehuolto | `reset loader` | loaderista pääsee pois vain laitteen ääressä |
+| `device_usb_mode(mode, seconds)` | act + laitehuolto | `usb mode storage --for N` | vain `storage`, aina ajastimella 5–600 s; laite palaa itse Control-tilaan |
+| `firmware_deploy(file, via, dry_run, skip_smoke)` | persist + laitehuolto | `tools/deploy_fw.py` | **`dry_run` on oletuksena tosi**: mitään ei flashata ennen `dry_run=false` |
+
+- DFU:ta (`reset dfu`) ja `reset update`a ei ole lainkaan: `target` hyväksyy vain `app` ja `loader`.
+- Laitehuollon lupa annetaan vain käynnistysvalitsimella `--mcp-allow-device`, joka toimii vain yhdessä
+  valitsimien `--headless` ja `--mcp` kanssa (muuten paluukoodi 2). Ikkunatilassa paneelista lupaa ei voi antaa.
+  Lupa kirjataan AI-lokiin (`device_control`), `device_info` näyttää sen kentässä `device_control`, ja STOP
+  päättää sen.
+- `firmware_deploy` tarvitsee lisäksi polun valitsimella `--deploy-fw <litevna-openvna>/tools/deploy_fw.py`.
+  Saver irrottaa laitteen ennen ajoa (vapauttaa portin ja laitelukon, deploy_fw ottaa lukon itse) ja
+  antaa `--port`-valitsimeksi portin, jossa laite oli. Raportit menevät kansioon
+  `<työhakemisto>/deploy_reports/`. Tulos: `verdict` (`PASS`/`FAIL`/`EI MITATTU` paluukoodista 0/1/2),
+  vaiheet, raporttitiedosto ja sen sisältö. Sen jälkeen `device_wait("app", expect_change=true)` ja
+  `device_connect`.
+- Kuittaus ikkunattomassa tilassa: `sd_put` ja `firmware_deploy` ovat persist-tasoa, joten ne kysyvät
+  käyttäjältä asiakkaan kautta (elicitation). Tukeeko Claude Code elicitationia SSH-stdio-yhteydellä,
+  on vielä selvittämättä. Jos ei tue, toiminto hylätään viestillä "Kuittausta ei voitu pyytää".
+- Testikoneen käynnistys:
+  ```bash
+  ~/venv/bin/python -m NanoVNASaver --headless --mcp stdio --mcp-allow-device \
+      --deploy-fw ~/litevna-openvna/tools/deploy_fw.py
+  ```
 
 
 ## Kehittäjälle
