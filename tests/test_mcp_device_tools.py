@@ -7,8 +7,6 @@ fake script. Nothing here talks to a real device."""
 
 import base64
 import json
-import os
-import subprocess
 import sys
 import textwrap
 import zlib
@@ -18,9 +16,6 @@ import pytest
 
 from NanoVNASaver.MCP import device_tools as dt
 from NanoVNASaver.MCP.control import AIControl
-
-SRC = Path(__file__).resolve().parents[1] / "src"
-
 
 def crc(data: bytes) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
@@ -218,16 +213,21 @@ def test_device_permission_default_off_standing_and_stop():
     assert not c.device_allowed  # AI control again does not bring it back
 
 
-def test_command_line_refuses_allow_device_without_headless():
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
-        p for p in (str(SRC), os.environ.get("PYTHONPATH", "")) if p),
-        QT_QPA_PLATFORM="offscreen")
-    out = subprocess.run(
-        [sys.executable, "-m", "NanoVNASaver", "--mcp-allow-device"],
-        capture_output=True, text=True, env=env, timeout=300,
-    )
-    assert out.returncode == 2
-    assert "--mcp-allow-device needs --headless" in out.stderr
+@pytest.mark.parametrize("argv", [
+    ["--mcp-allow-device"],
+    ["--mcp-allow-device", "--headless"],
+    ["--mcp-allow-device", "--mcp", "stdio"],
+])
+def test_command_line_refuses_allow_device_without_headless(
+        argv, monkeypatch, capsys):
+    # In-process: argparse refuses before Qt starts, so this needs no second
+    # interpreter loading PySide6 (that timed out on a heavily loaded host).
+    from NanoVNASaver import __main__ as cli
+    monkeypatch.setattr(sys, "argv", ["NanoVNASaver", *argv])
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    assert stop.value.code == 2
+    assert "--mcp-allow-device needs --headless" in capsys.readouterr().err
 
 
 # --- through the MCP server, virtual device ----------------------------------
