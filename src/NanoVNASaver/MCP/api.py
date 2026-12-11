@@ -27,10 +27,13 @@ reads, so it says what the action does, the units and what it returns.
 Do not add GUI dialogs here: everything must work headless.
 """
 
+import base64
 import bisect
 import cmath
 import logging
 import math
+import sys
+import threading
 import time
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -44,7 +47,7 @@ from ..RFTools import Datapoint
 from ..Settings.Sweep import SweepMode
 from ..Touchstone import Touchstone
 from .bridge import Pending
-from . import shell_allowlist
+from . import device_tools, shell_allowlist
 from .device_watch import MAX_WAIT_S, DeviceWatch
 from .registry import Risk, action
 
@@ -86,6 +89,24 @@ def _confirm_standard(standard: str, **_: Any) -> str:
         f"Kalibrointi: kytke {text}. Kuittaa kun standardi on kytketty, "
         "niin pyyhkäisy mitataan."
     )
+
+
+def _confirm_sd_put(file: str, dest: str | None = None, **_: Any) -> str:
+    target = dest or Path(file).name
+    return (f"Tekoäly haluaa kirjoittaa työhakemiston tiedoston {file} laitteen "
+            f"SD-kortille nimellä {target} (olemassa oleva korvataan). "
+            "Sallitaanko?")
+
+
+def _confirm_deploy(file: str, via: str = "usb", dry_run: bool = True,
+                    **_: Any) -> str:
+    if dry_run:
+        return (f"Tekoäly haluaa kokeilla laiteohjelmiston {file} asennusta "
+                f"KUIVAHARJOITUKSENA (--dry-run, via {via}): mitään ei "
+                "flashata. Saver irrottaa laitteen ajon ajaksi. Sallitaanko?")
+    return (f"Tekoäly haluaa FLASHATA laiteohjelmiston {file} laitteeseen "
+            f"(via {via}) tools/deploy_fw.py:llä ja ajaa savutestin. Laite "
+            "käynnistyy uudelleen. Sallitaanko?")
 
 
 def _confirm_shell(command: str, **_: Any) -> str:
@@ -244,10 +265,13 @@ class SaverAPI:
         app: "vna_app",
         workspace: Path = DEFAULT_WORKSPACE,
         headless: bool = False,
+        deploy_fw: Path | None = None,
     ) -> None:
         self.app = app
         self.workspace = workspace
         self.headless = headless
+        # litevna-openvna tools/deploy_fw.py for firmware_deploy (#182)
+        self.deploy_fw = deploy_fw
         self.last_error = ""
         orig_show_error = app.showError
 
@@ -449,12 +473,14 @@ class SaverAPI:
         vna = self.app.vna
         mcp = getattr(self.app, "mcp", None)
         ui = mcp.control.input_status() if mcp is not None else None
+        dev = mcp.control.device_status() if mcp is not None else None
         if not vna.connected():
             return {"connected": False, "usb": self.watch.snapshot(),
-                    "ui_control": ui}
+                    "ui_control": ui, "device_control": dev}
         return {
             "usb": self.watch.snapshot(),
             "ui_control": ui,
+            "device_control": dev,
             "connected": True,
             "name": vna.name,
             "firmware": str(vna.version),
@@ -623,6 +649,226 @@ class SaverAPI:
         leave. timeout_s max 300. On timeout the result has "timeout":
         true and the state that was seen."""
         return Pending(self.watch.wait(state, timeout_s, expect_change))
+
+    # --- device maintenance (litevna-openvna#191) -------------------------
+    # EI MITATTU laitteella: tested with a simulated shell and a fake
+    # deploy_fw.py only (tests/test_mcp_device_tools.py).
+
+    def _lines(self, cmd: str, restarting: bool = False) -> list[str]:
+        """Send one command (built here, not from the model) and return
+        its reply lines. restarting: the device restarts and USB drops, so
+        a dead port after the reply is expected, not an error."""
+        self._require_device()
+        self._require_idle()
+        if not self._our_firmware():
+            raise ActionError(
+                "Tämä toimii vain Missing Linkin laiteohjelmistolla "
+                "(version-vastauksessa 'proto 1.x')."
+            )
+        lines: list[str] = []
+        try:
+            for ln in self.app.vna.exec_command(cmd):
+                lines.append(ln)
+                if restarting:
+                    break
+        except OSError as exc:
+            if not restarting:
+                raise ActionError(
+                    f"Laite ei vastannut komentoon '{cmd}' ajoissa: {exc}"
+                ) from exc
+        return lines
+
+    def _device_allowed(self) -> bool:
+        mcp = getattr(self.app, "mcp", None)
+        return mcp is not None and mcp.control.device_allowed
+
+    @action(
+        "device_reset",
+        risk=Risk.ACT,
+        category="device",
+        gui=("MCP only: no Saver control (firmware reset)",),
+        timeout=30.0,
+    )
+    def device_reset(self, target: Literal["app", "loader"] = "app") -> dict:
+        """Restart the device. target "app" (default) is a plain reboot back
+        to the firmware: Saver loses the port and reconnects by itself;
+        call device_wait("app", expect_change=true) next. target "loader"
+        restarts into the boot-menu loader (no USB there yet), which needs
+        --mcp-allow-device (test machine) because only a human at the
+        device can leave it. DFU is never possible. Returns {command,
+        output, next}."""
+        try:
+            cmd = device_tools.reset_command(target)
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
+        if target != "app" and not self._device_allowed():
+            raise ActionError(
+                "device_reset(target='loader') vaatii laitehuollon luvan "
+                "(--mcp-allow-device, vain testikone). Loaderista pääsee pois "
+                "vain laitteen ääressä."
+            )
+        lines = self._lines(cmd, restarting=True)
+        err = next((ln for ln in lines if ln.startswith("?")), None)
+        if err:
+            raise ActionError(f"{cmd}: {err}")
+        return {
+            "command": cmd,
+            "output": "\n".join(lines),
+            "next": ('device_wait("app", expect_change=true)' if target == "app"
+                     else 'device_wait("loader") ei vielä näe loaderia (#184)'),
+        }
+
+    @action(
+        "device_usb_mode",
+        risk=Risk.ACT,
+        category="device",
+        gui=("MCP only: no Saver control (device USB mode menu)",),
+        timeout=30.0,
+        device_permission=True,
+    )
+    def device_usb_mode(
+        self, mode: Literal["storage"] = "storage", seconds: int = 120
+    ) -> dict:
+        """Put the device in USB Storage mode for `seconds` (5-600): the SD
+        card shows up as a disk on the computer and the COM port disappears;
+        the device returns to Control by itself when the time is up (or the
+        computer ejects the disk). Nothing is saved to flash. Next:
+        device_wait("storage", expect_change=true), then device_wait("app",
+        timeout_s=seconds+60). Needs --mcp-allow-device. Returns {command,
+        output, back_in_s}."""
+        try:
+            cmd = device_tools.usb_mode_command(mode, seconds)
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
+        lines = self._lines(cmd)
+        err = next((ln for ln in lines if ln.startswith("?")), None)
+        if err:
+            raise ActionError(f"{cmd}: {err}")
+        return {"command": cmd, "output": "\n".join(lines),
+                "back_in_s": int(seconds)}
+
+    @action(
+        "sd_list",
+        risk=Risk.READ,
+        category="device",
+        gui=("MCP only: no Saver control (device SD card)",),
+        timeout=30.0,
+    )
+    def sd_list(self, path: str = "/") -> dict:
+        """List a folder of the device's SD card ("/" or e.g. "MEAS").
+        Returns {path, entries: [{name, dir, size}]}."""
+        try:
+            return device_tools.sd_list(self._lines, path)
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
+
+    @action(
+        "sd_get",
+        risk=Risk.READ,
+        category="device",
+        gui=("MCP only: no Saver control (device SD card)",),
+        timeout=300.0,
+    )
+    def sd_get(self, path: str) -> dict:
+        """Read one file from the device's SD card (e.g. "MEAS/M0001.S1P"),
+        at most 256 KiB, checked with CRC-32. Returns {path, size, text}
+        for UTF-8 text, else {path, size, base64}."""
+        try:
+            data = device_tools.sd_get(self._lines, path)
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
+        try:
+            return {"path": path, "size": len(data),
+                    "text": data.decode("utf-8")}
+        except UnicodeDecodeError:
+            return {"path": path, "size": len(data),
+                    "base64": base64.b64encode(data).decode("ascii")}
+
+    @action(
+        "sd_put",
+        risk=Risk.PERSIST,
+        category="device",
+        gui=("MCP only: no Saver control (device SD card)",),
+        confirm=_confirm_sd_put,
+        timeout=900.0,
+    )
+    def sd_put(self, file: str, dest: str | None = None) -> dict:
+        """Copy a file from Saver's work folder (see file_list) to the
+        device's SD card as `dest` ("NAME" or "FOLDER/NAME", the folder must
+        exist; default: the file name). An existing file is replaced; the
+        device keeps it only if its CRC-32 matches. The user confirms every
+        call. Returns {path, size, crc32, reply}."""
+        src = self._path(file, ())
+        if not src.is_file():
+            raise ActionError(f"Tiedostoa {file} ei ole työhakemistossa.")
+        try:
+            return device_tools.sd_put(self._lines, dest or src.name,
+                                       src.read_bytes())
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
+
+    @action(
+        "firmware_deploy",
+        risk=Risk.PERSIST,
+        category="device",
+        gui=("MCP only: no Saver control (tools/deploy_fw.py)",),
+        confirm=_confirm_deploy,
+        timeout=1900.0,
+        device_permission=True,
+    )
+    def firmware_deploy(
+        self,
+        file: str,
+        via: Literal["usb", "sd"] = "usb",
+        dry_run: bool = True,
+        skip_smoke: bool = False,
+    ) -> Pending:
+        """Install a firmware image (.bin in Saver's work folder) with
+        litevna-openvna tools/deploy_fw.py and run its smoke test. dry_run
+        is TRUE by default: nothing is flashed until you pass
+        dry_run=false. Saver disconnects the device first (deploy_fw takes
+        the device lock itself). Needs --mcp-allow-device and --deploy-fw,
+        and the user confirms every call. Returns {verdict: PASS|FAIL|EI
+        MITATTU, exit_code, steps, report_file, report}. Then:
+        device_wait("app", expect_change=true) and device_connect."""
+        if self.deploy_fw is None or not Path(self.deploy_fw).is_file():
+            raise ActionError(
+                "deploy_fw.py:n polkua ei ole annettu tai sitä ei löydy. "
+                "Käynnistä Saver valitsimella --deploy-fw "
+                "<litevna-openvna>/tools/deploy_fw.py."
+            )
+        image = self._path(file, (".bin",))
+        if not image.is_file():
+            raise ActionError(f"Tiedostoa {file} ei ole työhakemistossa.")
+        self._require_idle()
+        port = None
+        if self.app.vna.connected():
+            port = str(self.app.vna.serial.port)
+            self.device_disconnect()  # releases the port and the device lock
+        out_dir = self.workspace.resolve() / "deploy_reports"
+        try:
+            cmd = device_tools.deploy_command(
+                sys.executable, Path(self.deploy_fw), image, via=via,
+                port=port, dry_run=dry_run, skip_smoke=skip_smoke,
+                out_dir=out_dir)
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
+        fut: Future = Future()
+
+        def work() -> None:
+            try:
+                fut.set_result(device_tools.run_deploy(
+                    cmd, out_dir, timeout=120.0 if dry_run else 1800.0))
+            except Exception as exc:  # pylint: disable=broad-except
+                fut.set_exception(ActionError(str(exc)))
+
+        threading.Thread(target=work, name="firmware_deploy",
+                         daemon=True).start()
+        return Pending(fut, lambda result: {
+            **result, "dry_run": dry_run, "port": port,
+            "next": ('device_wait("app", expect_change=true), sitten '
+                     "device_connect"),
+        })
 
     @action(
         "device_set_datapoints",

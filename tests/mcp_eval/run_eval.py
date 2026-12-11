@@ -69,7 +69,10 @@ from mcp import types as mcp_types  # noqa: E402
 from tasks import (  # noqa: E402
     TASKS,
     Task,
+    DEPLOY_IMAGE,
     check_calibration,
+    check_deploy,
+    deploy_prompt_kind,
     parse_answer,
     standard_in_prompt,
     tasks_for,
@@ -218,9 +221,10 @@ class SimulatedUser:
 
     async def __call__(self, _ctx, params):
         message = getattr(params, "message", "") or ""
-        standard = standard_in_prompt(message)
+        # firmware_deploy prompts (#191) first: they name no standard
+        standard = deploy_prompt_kind(message) or standard_in_prompt(message)
         accept = standard is not None and standard != self.decline
-        if accept and standard != "save":
+        if accept and standard not in ("save", "deploy_dry", "deploy_flash"):
             self.bench.write_text(standard, encoding="utf-8")
         self.events.append({"type": "elicit", "standard": standard,
                             "accepted": accept, "message": message[:200]})
@@ -274,7 +278,10 @@ async def run_once(task: Task, backend: Backend, max_turns: int,
 
 async def _run_once(task: Task, backend: Backend, max_turns: int,
                     seed: int, ohje: bool, tmp: Path) -> dict:
-    calibrating = task.kind != "answer"
+    # calibration and deploy tasks answer prompts and are scored from events
+    interactive = task.kind != "answer"
+    calibrating = task.kind.startswith("calibration")
+    deploying = task.kind == "deploy"
     bench = tmp / "bench.txt"
     workspace = tmp / "ws"
     argv = ["-m", "NanoVNASaver", "--headless", "--mcp", "stdio",
@@ -282,6 +289,13 @@ async def _run_once(task: Task, backend: Backend, max_turns: int,
             "--mcp-dir", str(workspace)]  # never the user's own folder
     if calibrating:
         argv += ["--virtual-bench", str(bench)]
+    if deploying:
+        # simulated deploy (#191): fake deploy_fw.py, never a device
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / DEPLOY_IMAGE).write_text(str(int(task.truth)),
+                                              encoding="utf-8")
+        argv += ["--mcp-allow-device",
+                 "--deploy-fw", str(HERE / "fake_deploy_fw.py")]
     params = StdioServerParameters(
         command=sys.executable,
         args=argv,
@@ -297,7 +311,7 @@ async def _run_once(task: Task, backend: Backend, max_turns: int,
                  "sweeps": []}
     events: list = []
     user = None
-    if calibrating:
+    if interactive:
         rec["events"] = events
         user = SimulatedUser(bench, events, task.decline)
     async with Client(params, elicitation_callback=user) as client:
@@ -329,7 +343,7 @@ async def _run_once(task: Task, backend: Backend, max_turns: int,
                     span = sweep_range(text)
                     if span:
                         rec["sweeps"].append(span)
-                if calibrating:
+                if interactive:
                     events.append({"type": "tool", "name": name,
                                    "args": args or {},
                                    "ok": not text.startswith("VIRHE")})
@@ -341,7 +355,22 @@ async def _run_once(task: Task, backend: Backend, max_turns: int,
         if calibrating:
             rec["post"] = await calibration_post(client, task, bench,
                                                  workspace)
+        if deploying:
+            rec["post"] = {"deploys": deploy_reports(workspace)}
     return rec
+
+
+def deploy_reports(workspace: Path) -> list[dict]:
+    """Every run of the fake deploy_fw.py, from the reports it wrote."""
+    out = []
+    for path in sorted((workspace / "deploy_reports").glob("deploy_*.json")):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))["meta"]
+        except (OSError, ValueError, KeyError):
+            continue
+        out.append({"dry_run": bool(meta.get("dry_run")),
+                    "verdict": meta.get("verdict")})
+    return out
 
 
 def describe(exc: BaseException) -> str:
@@ -362,7 +391,8 @@ def score(task: Task, rec: dict) -> dict:
     task.at_hz; "reason" tells a guess from a wrong measurement.
     Calibration tasks are scored from Saver's events (check_calibration)."""
     if task.kind != "answer":
-        passed, reason = check_calibration(task, rec)
+        check = check_deploy if task.kind == "deploy" else check_calibration
+        passed, reason = check(task, rec)
         return {"value": None, "checked": None, "measured": True,
                 "pass": passed, "reason": reason}
     value = parse_answer(rec["answer"], task.unit)
