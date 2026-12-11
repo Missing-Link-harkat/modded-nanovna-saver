@@ -331,6 +331,7 @@ muutkin toiminnot, ja luvan antaminen ja raukeaminen kirjataan riveillä `ui_con
 **EI MITATTU laitteella.** Työkalut on testattu vain simuloidulla laitteen komentotulkilla ja
 valekäyttöisellä `deploy_fw.py`:llä (`tests/test_mcp_device_tools.py`). Komentojen muoto on
 otettu litevna-openvna:n mainista (`src/protocol/shell.c`, `docs/PROTOCOL.md`, `tools/deploy_fw.py`).
+Mittaus laitteella vaihe vaiheelta: [MCP-laitemittaus-191.md](MCP-laitemittaus-191.md).
 
 | työkalu | taso | laitteelle | huom. |
 |---|---|---|---|
