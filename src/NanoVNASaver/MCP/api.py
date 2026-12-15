@@ -654,10 +654,14 @@ class SaverAPI:
     # EI MITATTU laitteella: tested with a simulated shell and a fake
     # deploy_fw.py only (tests/test_mcp_device_tools.py).
 
-    def _lines(self, cmd: str, restarting: bool = False) -> list[str]:
+    def _lines(self, cmd: str, restarting: bool = False,
+               drops_after_reply: bool = False) -> list[str]:
         """Send one command (built here, not from the model) and return
         its reply lines. restarting: the device restarts and USB drops, so
-        a dead port after the reply is expected, not an error."""
+        a dead port after the reply is expected, not an error.
+        drops_after_reply: the whole reply comes first and USB drops
+        before the prompt (usb mode storage); a dead port is then fine
+        once at least one reply line has arrived."""
         self._require_device()
         self._require_idle()
         if not self._our_firmware():
@@ -672,7 +676,7 @@ class SaverAPI:
                 if restarting:
                     break
         except OSError as exc:
-            if not restarting:
+            if not (restarting or (drops_after_reply and lines)):
                 raise ActionError(
                     f"Laite ei vastannut komentoon '{cmd}' ajoissa: {exc}"
                 ) from exc
@@ -740,7 +744,9 @@ class SaverAPI:
             cmd = device_tools.usb_mode_command(mode, seconds)
         except device_tools.DeviceToolError as exc:
             raise ActionError(str(exc)) from exc
-        lines = self._lines(cmd)
+        # The device answers, then USB re-connects without the COM port
+        # ~0.1 s later, before the prompt: the dead port is the success.
+        lines = self._lines(cmd, drops_after_reply=True)
         err = next((ln for ln in lines if ln.startswith("?")), None)
         if err:
             raise ActionError(f"{cmd}: {err}")
