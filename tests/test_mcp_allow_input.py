@@ -1,16 +1,11 @@
 """--mcp-allow-input: device_input permission for a headless test machine
 (litevna-openvna#187)."""
 
-import os
-import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
 from NanoVNASaver.MCP.control import AIControl
-
-SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 @pytest.fixture
@@ -74,16 +69,21 @@ def test_start_option_only_in_headless_mode(headless, flag, expected):
     assert support.control.input_allowed is expected
 
 
-def test_command_line_refuses_the_option_without_headless():
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(
-        p for p in (str(SRC), os.environ.get("PYTHONPATH", "")) if p),
-        QT_QPA_PLATFORM="offscreen")
-    out = subprocess.run(
-        [sys.executable, "-m", "NanoVNASaver", "--mcp-allow-input"],
-        capture_output=True, text=True, env=env, timeout=60,
-    )
-    assert out.returncode == 2
-    assert "--mcp-allow-input needs --headless" in out.stderr
+@pytest.mark.parametrize("argv", [
+    ["--mcp-allow-input"],
+    ["--mcp-allow-input", "--headless"],
+    ["--mcp-allow-input", "--mcp", "stdio"],
+])
+def test_command_line_refuses_the_option_without_headless(
+        argv, monkeypatch, capsys):
+    # In-process: argparse refuses before Qt starts, so this needs no second
+    # interpreter loading PySide6 (that timed out on a heavily loaded host).
+    from NanoVNASaver import __main__ as cli
+    monkeypatch.setattr(sys, "argv", ["NanoVNASaver", *argv])
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    assert stop.value.code == 2
+    assert "--mcp-allow-input needs --headless" in capsys.readouterr().err
 
 
 # --- through the MCP server, virtual device ---------------------------------
