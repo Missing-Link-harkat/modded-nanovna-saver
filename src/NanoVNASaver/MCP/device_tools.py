@@ -34,8 +34,8 @@ Firmware side (litevna-openvna main, src/protocol/shell.c, docs/PROTOCOL.md):
   reset / reset loader        restart (no reply / one line), USB drops
 
 CRC is CRC-32/IEEE (zlib.crc32), printed as %08lx. Errors are one line
-starting with "?". None of this has been run against a real device here:
-EI MITATTU laitteella (tested with a simulated shell only).
+starting with "?". What has been measured on a real device is listed in
+docs/MCP-laitemittaus-191.md.
 """
 
 import base64

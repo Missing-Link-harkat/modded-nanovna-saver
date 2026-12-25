@@ -1,7 +1,7 @@
 """Device maintenance tools (litevna-openvna#191): firmware_deploy,
 device_reset, device_usb_mode, sd_list/sd_get/sd_put.
 
-EI MITATTU laitteella: the firmware shell is simulated here (FakeShell
+The firmware shell is simulated here (FakeShell
 follows litevna-openvna main src/protocol/shell.c), and deploy_fw.py is a
 fake script. Nothing here talks to a real device."""
 

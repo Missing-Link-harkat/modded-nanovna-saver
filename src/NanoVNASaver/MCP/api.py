@@ -651,8 +651,7 @@ class SaverAPI:
         return Pending(self.watch.wait(state, timeout_s, expect_change))
 
     # --- device maintenance (litevna-openvna#191) -------------------------
-    # EI MITATTU laitteella: tested with a simulated shell and a fake
-    # deploy_fw.py only (tests/test_mcp_device_tools.py).
+    # What has been measured on a real device: docs/MCP-laitemittaus-191.md.
 
     def _lines(self, cmd: str, restarting: bool = False,
                drops_after_reply: bool = False) -> list[str]:

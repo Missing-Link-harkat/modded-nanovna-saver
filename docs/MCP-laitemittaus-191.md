@@ -1,7 +1,7 @@
 # Laitehuoltotyökalujen mittausohje (litevna-openvna#191)
 
-Tällä ohjeella todennetaan PR:n #29 laitehuoltotyökalut oikealla LiteVNA64:llä. Toistaiseksi
-ne on testattu vain simulaattorilla, ja dokumentissa ne on merkitty **EI MITATTU laitteella**.
+Tällä ohjeella todennetaan PR:n #29 laitehuoltotyökalut oikealla LiteVNA64:llä. Osa vaiheista
+mitattiin 15.12.2026; mitä on vielä mittaamatta, näkyy [taulukosta](#tulosten-kirjaus).
 
 Edetään vaarattomimmasta riskialttiimpaan, eikä seuraavaan vaiheeseen siirrytä ennen kuin
 edellinen on läpäisty. Jokaisessa vaiheessa näytetään sekä odotettu tulos että se, mikä on
@@ -131,12 +131,14 @@ Kun virhe on vakava, palauta laite palautusimagella ja kirjaa tapahtumat.
 Kirjaa tulokset litevna-openvna#191:een tai PR:ään #29. Kun kaikki vaiheet on läpäisty,
 [MCP.md](MCP.md):n merkinnän **EI MITATTU laitteella** voi poistaa.
 
+15.12.2026 rivit on koottu PR:n #29 laitetestikommentista.
+
 | vaihe | päivä | laiteohjelmisto | tulos (OK / VIRHE / ei ajettu) | huomiot |
 |---|---|---|---|---|
-| 0 lupaportti | | | | |
-| 1 SD | | | | |
-| 2a reset app | | | | |
-| 2b reset loader | | | | |
-| 3 USB-tila | | | | |
-| 4 kuivaharjoitus | | | | |
-| 5 flashaus | | | | |
+| 0 lupaportti | | | ei ajettu | ilman lupaa hylkäämistä ei raportoitu laitteella (automaattitestit kattavat) |
+| 1 SD | 15.12.2026 | 0259c00 | osittain OK | listaus, 26 tavun edestakaisin, hylätty kuittaus ja virhepolut OK; 200 KiB:n `sd_put` ajamatta |
+| 2a reset app | 15.12.2026 | 0259c00 | OK | paluu 14,7 s, sama build |
+| 2b reset loader | | | ei ajettu | vaatii ihmisen laitteen ääreen |
+| 3 USB-tila | 15.12.2026 | 0259c00 | OK korjauksen jälkeen | ennen korjausta e248ac6 työkalu palautti virheen, vaikka tila vaihtui |
+| 4 kuivaharjoitus | 15.12.2026 | 0259c00 | OK | `verdict` PASS, mitään ei flashattu; hylätty kuittaus esti ajon |
+| 5 flashaus | | | ei ajettu | #191:n valmis-ehto 1 |

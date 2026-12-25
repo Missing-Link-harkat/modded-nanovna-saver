@@ -328,8 +328,11 @@ muutkin toiminnot, ja luvan antaminen ja raukeaminen kirjataan riveillä `ui_con
 
 ### Laitehuolto: flashaus, reset, USB-tila ja SD-tiedostot (litevna-openvna#191)
 
-**EI MITATTU laitteella.** Työkalut on testattu vain simuloidulla laitteen komentotulkilla ja
-valekäyttöisellä `deploy_fw.py`:llä (`tests/test_mcp_device_tools.py`). Komentojen muoto on
+**Mitattu laitteella 15.12.2026** (laiteohjelmisto 0259c00): `sd_*`, `device_reset("app")`,
+`device_usb_mode` ja `firmware_deploy` kuivaharjoituksena. **EI MITATTU laitteella:**
+`device_reset("loader")`, oikea flashaus (`dry_run=false`) ja isot `sd_put`-tiedostot; ne on testattu
+vain simuloidulla komentotulkilla ja valekäyttöisellä `deploy_fw.py`:llä
+(`tests/test_mcp_device_tools.py`). Komentojen muoto on
 otettu litevna-openvna:n mainista (`src/protocol/shell.c`, `docs/PROTOCOL.md`, `tools/deploy_fw.py`).
 Mittaus laitteella vaihe vaiheelta: [MCP-laitemittaus-191.md](MCP-laitemittaus-191.md).
 
