@@ -63,6 +63,10 @@ class Action:
     # Text shown to the human before the action runs. Actions with
     # risk PERSIST always need one; others may (calibration standards).
     confirm: Callable[..., str] | None = None
+    # Called as precheck(api, **arguments) before the human is asked. Raises
+    # ActionError when the call would be refused anyway, so that nobody is
+    # asked to approve it. The action body must still check for itself.
+    precheck: Callable[..., None] | None = None
     # Seconds the action may take; sweeps take long.
     timeout: float = 30.0
     # Needs the separate UI-control permission (AIControl.input_allowed) on
@@ -85,6 +89,7 @@ def action(
     category: str,
     gui: tuple[str, ...] = (),
     confirm: Callable[..., str] | None = None,
+    precheck: Callable[..., None] | None = None,
     timeout: float = 30.0,
     ui_permission: bool = False,
     device_permission: bool = False,
@@ -111,6 +116,7 @@ def action(
             category=category,
             gui=gui,
             confirm=confirm,
+            precheck=precheck,
             timeout=timeout,
             ui_permission=ui_permission,
             device_permission=device_permission,

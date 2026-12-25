@@ -156,11 +156,17 @@ def sd_get(run: Run, path: str, max_bytes: int = MAX_SD_GET) -> bytes:
     return bytes(data)
 
 
-def sd_put(run: Run, path: str, data: bytes) -> dict:
+def check_sd_put(path: str, size: int) -> str:
+    """What can be refused without the device; returns the SD name."""
     name = check_sd_path(path, 2)
-    if not 1 <= len(data) <= MAX_SD_PUT:
+    if not 1 <= size <= MAX_SD_PUT:
         raise DeviceToolError(
-            f"Tiedoston koon pitää olla 1–{MAX_SD_PUT} tavua (nyt {len(data)}).")
+            f"Tiedoston koon pitää olla 1–{MAX_SD_PUT} tavua (nyt {size}).")
+    return name
+
+
+def sd_put(run: Run, path: str, data: bytes) -> dict:
+    name = check_sd_put(path, len(data))
     crc = _crc(data)
     lines = run(f"fs put {name} {len(data)} {crc:08x}")
     if not any(ln.startswith("ready") for ln in lines):

@@ -98,6 +98,13 @@ def _confirm_sd_put(file: str, dest: str | None = None, **_: Any) -> str:
             "Sallitaanko?")
 
 
+def _precheck_sd_put(api: "SaverAPI", file: str, dest: str | None = None,
+                     **_: Any) -> None:
+    # Before asking: a path outside the work folder, a missing file, a bad
+    # SD name or size must not be shown to the user for approval.
+    api._sd_put_source(file, dest)
+
+
 def _confirm_deploy(file: str, via: str = "usb", dry_run: bool = True,
                     **_: Any) -> str:
     if dry_run:
@@ -789,12 +796,24 @@ class SaverAPI:
             return {"path": path, "size": len(data),
                     "base64": base64.b64encode(data).decode("ascii")}
 
+    def _sd_put_source(self, file: str, dest: str | None) -> Path:
+        """The file sd_put would send, or ActionError if it would refuse."""
+        src = self._path(file, ())
+        if not src.is_file():
+            raise ActionError(f"Tiedostoa {file} ei ole työhakemistossa.")
+        try:
+            device_tools.check_sd_put(dest or src.name, src.stat().st_size)
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
+        return src
+
     @action(
         "sd_put",
         risk=Risk.PERSIST,
         category="device",
         gui=("MCP only: no Saver control (device SD card)",),
         confirm=_confirm_sd_put,
+        precheck=_precheck_sd_put,
         timeout=900.0,
     )
     def sd_put(self, file: str, dest: str | None = None) -> dict:
@@ -803,9 +822,7 @@ class SaverAPI:
         exist; default: the file name). An existing file is replaced; the
         device keeps it only if its CRC-32 matches. The user confirms every
         call. Returns {path, size, crc32, reply}."""
-        src = self._path(file, ())
-        if not src.is_file():
-            raise ActionError(f"Tiedostoa {file} ei ole työhakemistossa.")
+        src = self._sd_put_source(file, dest)
         try:
             return device_tools.sd_put(self._lines, dest or src.name,
                                        src.read_bytes())

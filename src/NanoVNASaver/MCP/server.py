@@ -324,6 +324,14 @@ class SaverMCP:
         meta.arg_model = Strict
         parameters["additionalProperties"] = False
 
+    def _confirm_text(self, act: Action, kwargs: dict[str, Any]) -> str:
+        """The question for the human; raises ActionError instead when the
+        call would be refused anyway."""
+        assert act.confirm is not None
+        if act.precheck is not None:
+            act.precheck(self.api, **kwargs)
+        return act.confirm(**kwargs)
+
     def _resolver(self, act: Action) -> Any:
         """Resolver asking the client to confirm `act` (mcp >= 2)."""
         params = [
@@ -334,7 +342,16 @@ class SaverMCP:
 
         def resolve(ctx: Context, **kwargs: Any) -> Any:
             if _client_supports_elicitation(ctx):
-                return Elicit(act.confirm(**kwargs), Confirm)
+                try:
+                    message = self._confirm_text(act, kwargs)
+                except ActionError as exc:
+                    # Refused before asking. This runs before run_action, so
+                    # log it here; only a ToolError's text reaches the model.
+                    self.control.record(LogEntry(
+                        time.time(), act.name, act.risk.value, kwargs,
+                        "error", str(exc)[:300], 0))
+                    raise ToolError(str(exc)) from exc
+                return Elicit(message, Confirm)
             return _ASK_IN_GUI
 
         resolve.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
@@ -454,7 +471,7 @@ class SaverMCP:
                         "ikkunatilan tai kuittauksia tukevan asiakkaan."
                     )
                 if not await self.confirm(
-                    ctx, act.confirm(**kwargs), confirmation
+                    ctx, self._confirm_text(act, kwargs), confirmation
                 ):
                     log("denied", "käyttäjä ei hyväksynyt toimintoa")
                     raise Refused("Käyttäjä ei hyväksynyt toimintoa.")
