@@ -1,6 +1,7 @@
 """--mcp-allow-input: device_input permission for a headless test machine
 (litevna-openvna#187)."""
 
+import json
 import sys
 
 import pytest
@@ -139,13 +140,16 @@ def _call_device_input(tmp_path, monkeypatch, standing):
 
 def test_device_input_refused_without_the_option(tmp_path, monkeypatch):
     info, text = _call_device_input(tmp_path, monkeypatch, standing=False)
-    assert '"allowed": false' in info
+    assert json.loads(info)["ui_control"]["allowed"] is False
     assert "käyttöliittymän ohjaus ei ole sallittu" in text
 
 
 def test_device_input_passes_the_permission_with_the_option(
         tmp_path, monkeypatch):
     info, text = _call_device_input(tmp_path, monkeypatch, standing=True)
-    assert '"allowed": true' in info and "--mcp-allow-input" in info
+    status = json.loads(info)["ui_control"]
+    assert status["allowed"] is True
+    assert "--mcp-allow-input" in status["granted"]
     assert "ei ole sallittu" not in text  # past the permission gate
-    assert '"output": "ok: input wheel 1"' in text  # and it ran
+    # parsed, not matched as text: mcp 2.4 writes JSON without spaces
+    assert json.loads(text)["output"] == "ok: input wheel 1"  # and it ran
