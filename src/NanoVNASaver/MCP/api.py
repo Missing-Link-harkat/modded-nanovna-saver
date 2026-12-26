@@ -105,6 +105,18 @@ def _precheck_sd_put(api: "SaverAPI", file: str, dest: str | None = None,
     api._sd_put_source(file, dest)
 
 
+def _precheck_deploy(api: "SaverAPI", file: str, **_: Any) -> None:
+    # Before asking: nobody should approve a flash that is then refused.
+    # The client is asked before run_action checks the permission.
+    if not api._device_allowed():
+        raise ActionError(
+            "Laitehuolto ei ole sallittu. firmware_deploy vaatii "
+            "käynnistysvalitsimen --mcp-allow-device (vain testikone, "
+            "yhdessä --headless-valitsimen kanssa). Toimintoa ei tehty."
+        )
+    api._deploy_source(file)
+
+
 def _confirm_deploy(file: str, via: str = "usb", dry_run: bool = True,
                     **_: Any) -> str:
     if dry_run:
@@ -829,12 +841,28 @@ class SaverAPI:
         except device_tools.DeviceToolError as exc:
             raise ActionError(str(exc)) from exc
 
+    def _deploy_source(self, file: str) -> tuple[Path, Path]:
+        """(deploy_fw.py, image) firmware_deploy would run, or ActionError
+        if it would refuse."""
+        if self.deploy_fw is None or not Path(self.deploy_fw).is_file():
+            raise ActionError(
+                "deploy_fw.py:n polkua ei ole annettu tai sitä ei löydy. "
+                "Käynnistä Saver valitsimella --deploy-fw "
+                "<litevna-openvna>/tools/deploy_fw.py."
+            )
+        image = self._path(file, (".bin",))
+        if not image.is_file():
+            raise ActionError(f"Tiedostoa {file} ei ole työhakemistossa.")
+        self._require_idle()
+        return Path(self.deploy_fw), image
+
     @action(
         "firmware_deploy",
         risk=Risk.PERSIST,
         category="device",
         gui=("MCP only: no Saver control (tools/deploy_fw.py)",),
         confirm=_confirm_deploy,
+        precheck=_precheck_deploy,
         timeout=1900.0,
         device_permission=True,
     )
@@ -853,16 +881,7 @@ class SaverAPI:
         and the user confirms every call. Returns {verdict: PASS|FAIL|EI
         MITATTU, exit_code, steps, report_file, report}. Then:
         device_wait("app", expect_change=true) and device_connect."""
-        if self.deploy_fw is None or not Path(self.deploy_fw).is_file():
-            raise ActionError(
-                "deploy_fw.py:n polkua ei ole annettu tai sitä ei löydy. "
-                "Käynnistä Saver valitsimella --deploy-fw "
-                "<litevna-openvna>/tools/deploy_fw.py."
-            )
-        image = self._path(file, (".bin",))
-        if not image.is_file():
-            raise ActionError(f"Tiedostoa {file} ei ole työhakemistossa.")
-        self._require_idle()
+        script, image = self._deploy_source(file)
         port = None
         if self.app.vna.connected():
             port = str(self.app.vna.serial.port)
@@ -870,7 +889,7 @@ class SaverAPI:
         out_dir = self.workspace.resolve() / "deploy_reports"
         try:
             cmd = device_tools.deploy_command(
-                sys.executable, Path(self.deploy_fw), image, via=via,
+                sys.executable, script, image, via=via,
                 port=port, dry_run=dry_run, skip_smoke=skip_smoke,
                 out_dir=out_dir)
         except device_tools.DeviceToolError as exc:

@@ -232,7 +232,8 @@ def test_command_line_refuses_allow_device_without_headless(
 
 # --- through the MCP server, virtual device ----------------------------------
 
-def _session(tmp_path, monkeypatch, allow_device, calls, deploy_fw=None):
+def _session(tmp_path, monkeypatch, allow_device, calls, deploy_fw=None,
+             elicit=None):
     import asyncio
     import threading
     import time
@@ -263,7 +264,7 @@ def _session(tmp_path, monkeypatch, allow_device, calls, deploy_fw=None):
 
     async def go():
         out = []
-        async with Client(svc.server) as c:
+        async with Client(svc.server, elicitation_callback=elicit) as c:
             await c.call_tool("device_connect", {"port": "virtual"})
             for name, args in calls:
                 try:
@@ -365,3 +366,72 @@ def test_firmware_deploy_needs_the_script_path(tmp_path, monkeypatch):
     with pytest.raises(ActionError, match="--deploy-fw"):
         window.mcp.service.api.firmware_deploy("fw.bin")
     _close(window)
+
+
+def _decliner(asked):
+    mcp = pytest.importorskip("mcp")
+
+    async def decline(_ctx, params):
+        asked.append(params.message)
+        return mcp.types.ElicitResult(action="decline")
+
+    return decline
+
+
+def test_firmware_deploy_refuses_before_asking(tmp_path, monkeypatch,
+                                               fake_deploy):
+    """Nobody is asked to approve a deploy that would be refused anyway."""
+    (tmp_path / "fw.bin").write_text("0")
+    (tmp_path / "fw.txt").write_text("0")
+    asked = []
+    bad = [("missing.bin", "ei ole työhakemistossa"),
+           ("../../fw.bin", "ulkopuolella"),
+           ("fw.txt", "Tiedostopäätteen")]
+    window, _, out = _session(
+        tmp_path, monkeypatch, True,
+        [("firmware_deploy", {"file": f, "dry_run": False}) for f, _ in bad],
+        deploy_fw=fake_deploy, elicit=_decliner(asked))
+    connected = window.vna.connected()
+    _close(window)
+    for (_, why), text in zip(bad, out, strict=True):
+        assert why in text
+    assert asked == []
+    assert connected  # a refused call does not disconnect the device
+    assert not (tmp_path / "deploy_reports").exists()
+
+
+@pytest.mark.parametrize(("allow", "script", "why"), [
+    (False, True, "--mcp-allow-device"),
+    (True, False, "--deploy-fw"),
+])
+def test_firmware_deploy_does_not_ask_without_permission_or_script(
+        tmp_path, monkeypatch, fake_deploy, allow, script, why):
+    (tmp_path / "fw.bin").write_text("0")
+    asked = []
+    window, _, out = _session(
+        tmp_path, monkeypatch, allow,
+        [("firmware_deploy", {"file": "fw.bin", "dry_run": False})],
+        deploy_fw=fake_deploy if script else None, elicit=_decliner(asked))
+    _close(window)
+    assert why in out[0]
+    assert asked == []
+    assert not (tmp_path / "deploy_reports").exists()
+
+
+def test_firmware_deploy_valid_call_is_asked_and_can_be_declined(
+        tmp_path, monkeypatch, fake_deploy):
+    (tmp_path / "fw.bin").write_text("0")
+    asked = []
+    window, _, out = _session(
+        tmp_path, monkeypatch, True,
+        [("firmware_deploy", {"file": "fw.bin", "dry_run": False}),
+         ("firmware_deploy", {"file": "fw.bin"})],
+        deploy_fw=fake_deploy, elicit=_decliner(asked))
+    connected = window.vna.connected()
+    _close(window)
+    assert len(asked) == 2
+    assert "FLASHATA" in asked[0] and "fw.bin" in asked[0]
+    assert "KUIVAHARJOITUKSENA" in asked[1]
+    assert all("ei hyväksynyt" in text for text in out)
+    assert connected
+    assert not (tmp_path / "deploy_reports").exists()

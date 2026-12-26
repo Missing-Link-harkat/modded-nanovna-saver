@@ -357,6 +357,8 @@ Mittaus laitteella vaihe vaiheelta: [MCP-laitemittaus-191.md](MCP-laitemittaus-1
   `<työhakemisto>/deploy_reports/`. Tulos: `verdict` (`PASS`/`FAIL`/`EI MITATTU` paluukoodista 0/1/2),
   vaiheet, raporttitiedosto ja sen sisältö. Sen jälkeen `device_wait("app", expect_change=true)` ja
   `device_connect`.
+- `sd_put` ja `firmware_deploy` tarkistavat pyynnön ennen kuittausta. Puuttuva tai kelvoton tiedosto ja
+  `firmware_deploy`ssa myös puuttuva laitehuollon lupa tai `--deploy-fw`-polku hylätään kysymättä.
 - Kuittaus ikkunattomassa tilassa: `sd_put` ja `firmware_deploy` ovat persist-tasoa, joten ne kysyvät
   käyttäjältä asiakkaan kautta (elicitation). Tukeeko Claude Code elicitationia SSH-stdio-yhteydellä,
   on vielä selvittämättä. Jos ei tue, toiminto hylätään viestillä "Kuittausta ei voitu pyytää".
