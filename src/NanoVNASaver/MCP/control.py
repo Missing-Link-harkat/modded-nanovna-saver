@@ -30,6 +30,9 @@ Rules:
     machine, #187) grants it for every connection until STOP.
     The device menu can do everything, including DFU, saving a calibration
     and switching the USB mode, so this is never implied by AI control.
+  * Device maintenance (firmware_deploy, device_reset("loader"),
+    device_usb_mode, #191) needs a third permission that only the start
+    option --mcp-allow-device (with --headless) grants. STOP ends it.
   * STOP (GUI button or Esc in the AI panel) stops the sweep and revokes
     AI control (and with it the UI-control permission) at once. The human
     has to allow it again.
@@ -92,6 +95,10 @@ class AIControl:
         # connection, so a remote test survives resets and reconnects;
         # still needs AI control and a connected device; STOP ends it.
         self._input_standing = False
+        # --mcp-allow-device (headless test machine, #191): firmware_deploy,
+        # device_reset("loader") and device_usb_mode. Only from the command
+        # line; there is no GUI switch. STOP ends it.
+        self._device_standing = False
         self._active_tool: str | None = None
         # Identifies the current device connection (the VNA object while it
         # is connected, else None); MCPSupport sets it. The UI-control
@@ -119,6 +126,7 @@ class AIControl:
             self._allowed = allowed
         if not allowed:
             self._revoke_input("AI-ohjaus otettu pois")
+            self._revoke_device("AI-ohjaus otettu pois")
         if changed:
             logger.info("AI control %s by %s", "allowed" if allowed else
                         "revoked", by)
@@ -204,6 +212,47 @@ class AIControl:
             self.record(LogEntry(time.time(), "ui_control", "act", {},
                                  "stopped",
                                  f"Käyttöliittymän ohjauslupa päättyi: {reason}"))
+
+    # --- device-maintenance permission (#191) ------------------------------
+
+    @property
+    def device_allowed(self) -> bool:
+        """Permission for firmware_deploy, device_reset("loader") and
+        device_usb_mode: only --mcp-allow-device grants it, and only while
+        AI control is allowed."""
+        with self._lock:
+            return self._device_standing and self._allowed
+
+    def allow_device_standing(self, by: str = "command line") -> None:
+        """--mcp-allow-device: device-maintenance actions for this Saver
+        process (headless test machine only). Logged."""
+        with self._lock:
+            self._device_standing = True
+        logger.warning("Device maintenance allowed by %s", by)
+        self.record(LogEntry(time.time(), "device_control", "act", {"by": by},
+                             "ok",
+                             "Laitehuolto (flashaus, reset loaderiin, "
+                             "USB-tila) sallittu käynnistysvalitsimella "
+                             "--mcp-allow-device"))
+        self._notify()
+
+    def device_status(self) -> dict:
+        """For device_info: is device maintenance allowed, and by what."""
+        allowed = self.device_allowed
+        return {
+            "allowed": allowed,
+            "granted": "command line (--mcp-allow-device)" if allowed else None,
+        }
+
+    def _revoke_device(self, reason: str) -> None:
+        with self._lock:
+            was = self._device_standing
+            self._device_standing = False
+        if was:
+            logger.info("Device maintenance revoked: %s", reason)
+            self.record(LogEntry(time.time(), "device_control", "act", {},
+                                 "stopped",
+                                 f"Laitehuollon lupa päättyi: {reason}"))
 
     def stop(self) -> None:
         """Human pressed STOP: revoke control. Sweep stop is done by GUI."""

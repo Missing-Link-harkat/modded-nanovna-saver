@@ -92,6 +92,20 @@ def main():
         "every connection until STOP. Logged. Needs --headless",
     )
     parser.add_argument(
+        "--mcp-allow-device",
+        action="store_true",
+        help="Headless test machine only: allow firmware_deploy, "
+        "device_reset(target='loader') and device_usb_mode until STOP. "
+        "Logged. Needs --headless",
+    )
+    parser.add_argument(
+        "--deploy-fw",
+        type=Path,
+        metavar="DEPLOY_FW_PY",
+        help="Path to litevna-openvna tools/deploy_fw.py, used by "
+        "firmware_deploy",
+    )
+    parser.add_argument(
         "--mcp-dir",
         type=Path,
         help="Work folder for files read/written by MCP",
@@ -128,6 +142,9 @@ def main():
     if args.mcp_allow_input and not (args.headless and args.mcp != "off"):
         # with a window the user grants it in the AI panel, per connection
         parser.error("--mcp-allow-input needs --headless and --mcp")
+    if args.mcp_allow_device and not (args.headless and args.mcp != "off"):
+        # no GUI switch exists: only a test machine started for it (#191)
+        parser.error("--mcp-allow-device needs --headless and --mcp")
 
     if args.mcp == "stdio":
         # before Qt or anything else can write to fd 1 (#189)
@@ -183,6 +200,8 @@ def main():
             workspace=args.mcp_dir,
             headless=args.headless,
             allow_input=args.mcp_allow_input,
+            allow_device=args.mcp_allow_device,
+            deploy_fw=args.deploy_fw,
         )
     )
     if not args.headless:

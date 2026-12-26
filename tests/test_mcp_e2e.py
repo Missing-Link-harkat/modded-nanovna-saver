@@ -358,6 +358,42 @@ def test_device_shell_persist_refuses_before_asking(saver, cmd):
     assert window.vna.shell_log[before:] == []
 
 
+@pytest.mark.parametrize("args, why", [
+    ({"file": "../../etc/passwd"}, "ulkopuolella"),
+    ({"file": "missing.txt"}, "ei ole työhakemistossa"),
+    ({"file": "ok191.txt", "dest": "A/B/C.TXT"}, "SD-polku"),
+    ({"file": "ok191.txt", "dest": "PUT.TMP"}, "PUT.TMP"),
+    ({"file": "empty191.txt"}, "koon pitää olla"),
+])
+def test_sd_put_refuses_before_asking(saver, args, why):
+    # found on the real device 15.12. (litevna-openvna#191): the user was
+    # asked to approve a path that was then refused
+    _, window, svc = saver
+    window.mcp.control.allow(True)
+    call(saver, "device_connect", {"port": "virtual"})
+    ws = svc.api.workspace
+    (ws / "ok191.txt").write_text("data")
+    (ws / "empty191.txt").write_text("")
+    before = len(window.vna.shell_log)
+    asked = []
+
+    async def decline(_ctx, params):
+        asked.append(params.message)
+        return mcp.types.ElicitResult(action="decline")
+
+    res = call(saver, "sd_put", args, elicit=decline)
+    assert is_error(res)
+    assert asked == []
+    assert why in res.content[0].text
+    assert window.vna.shell_log[before:] == []
+
+    # a good call is still asked, and declining it sends nothing
+    res = call(saver, "sd_put", {"file": "ok191.txt"}, elicit=decline)
+    assert is_error(res)
+    assert len(asked) == 1 and "ok191.txt" in asked[0]
+    assert window.vna.shell_log[before:] == []
+
+
 def test_device_shell_refused_on_other_firmware(saver):
     _, window, _ = saver
     window.mcp.control.allow(True)

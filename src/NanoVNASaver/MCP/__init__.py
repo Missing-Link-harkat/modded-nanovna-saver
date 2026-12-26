@@ -49,6 +49,11 @@ class MCPOptions:
     headless: bool = False
     # --mcp-allow-input: device_input allowed for every connection (#187)
     allow_input: bool = False
+    # --mcp-allow-device: firmware_deploy, device_reset("loader"),
+    # device_usb_mode (#191); headless test machine only
+    allow_device: bool = False
+    # --deploy-fw: path to litevna-openvna tools/deploy_fw.py (#182)
+    deploy_fw: Path | None = None
 
 
 def mcp_available() -> bool:
@@ -88,6 +93,7 @@ class MCPSupport:
             self.app,
             self.options.workspace or DEFAULT_WORKSPACE,
             headless=self.options.headless,
+            deploy_fw=self.options.deploy_fw,
         )
         confirm: Any = None
         if not self.options.headless:
@@ -123,6 +129,8 @@ class MCPSupport:
             self.control.allow(True, by="command line")
         if self.options.allow_input and self.options.headless:
             self.control.allow_input_standing(by="command line")
+        if self.options.allow_device and self.options.headless:
+            self.control.allow_device_standing(by="command line")
         if self.options.mode == "stdio":
             self.build_service().start_stdio(on_exit=on_exit)
         elif self.options.mode == "http":
