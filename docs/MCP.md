@@ -90,30 +90,24 @@ claude mcp add litevna-testikone -- ssh -T -o BatchMode=yes \
 - `ServerAliveInterval`: jos verkko katkeaa, asiakas huomaa sen noin 45 sekunnissa.
 - `--headless` asettaa Qt:n offscreen-tilaan, joten etäkoneella ei tarvita näyttöä.
 
-**Testikone (192.168.1.13).** Testikoneelle pääsee vain markon kautta, ja käyttäjä on
-`root`. Työaseman avain lisätään testikoneen rootille kerran: ajetaan
-`litevna-openvna/tools/testikone_avain.sh` testikoneella rootina markolta avatussa
-SSH-istunnossa. Skripti rajaa avaimen `from=`-ehdolla markon osoitteeseen, joten avain
-kelpaa vain hypyn `-J marko` kautta.
+**Etäkone hyppykoneen takana.** Jos etäkoneelle pääsee vain toisen koneen kautta, lisää
+`-J <hyppykone>` (osoite tai ssh-alias tiedostosta `~/.ssh/config`). Jos avain ei ole
+oletuspaikassa, anna se valitsimilla `-i <avaintiedosto> -o IdentitiesOnly=yes`.
 
 ```bash
-# työasemalta (marko on ssh-alias, esim. ~/.ssh/config)
 claude mcp add litevna-testikone -- ssh -T -o BatchMode=yes \
   -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-  -J marko root@192.168.1.13 \
+  -J <hyppykone> <käyttäjä>@<etäkone> \
   <python> -m NanoVNASaver --headless --mcp stdio
-
-# markolla (Buttler): markolla ei ole oletusavainta, joten avain annetaan itse
-claude mcp add litevna-testikone -- ssh -T -o BatchMode=yes \
-  -i ~/.ssh/lfai_runner -o IdentitiesOnly=yes \
-  -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-  root@192.168.1.13 <python> -m NanoVNASaver --headless --mcp stdio
 ```
 
-`<python>` on testikoneen venvin tulkki, johon Saver on asennettu (esim.
-`/root/venv/bin/python`). Stdio SSH:n yli ei tarvitse tunnistetta: pääsy rajataan
-SSH-avaimella. Yhteyden voi tarkistaa ensin ilman MCP:tä:
-`ssh -J marko root@192.168.1.13 <python> -m NanoVNASaver --version`.
+`<python>` on etäkoneen venvin tulkki, johon Saver on asennettu (esim.
+`~/venv/bin/python`). Stdio SSH:n yli ei tarvitse tunnistetta: pääsy rajataan
+SSH-avaimella. Avaimen voi rajata etäkoneen `authorized_keys`-tiedostossa `from=`-ehdolla
+hyppykoneen osoitteeseen. Yhteyden voi tarkistaa ensin ilman MCP:tä:
+`ssh -J <hyppykone> <käyttäjä>@<etäkone> <python> -m NanoVNASaver --version`.
+Etäkoneen isäntäavaimen pitää olla jo `known_hosts`-tiedostossa, koska `BatchMode=yes`
+ei kysy sen hyväksymistä.
 
 stdoutiin menee vain JSON-RPC. Saver siirtää kaiken muun tulosteen stderriin heti
 käynnistyksen alussa (`MCP/stdio_wire.py`). Tähän kuuluvat print-lauseet sekä Qt:n ja
@@ -147,8 +141,8 @@ claude mcp add --transport http litevna-testikone http://127.0.0.1:8765/mcp \
 
 HTTP kuuntelee etäkoneella vain osoitteessa 127.0.0.1, joten siihen pääsee vain tunnelin
 kautta, ja tunniste tarvitaan silti. Tunniste vaihtuu joka käynnistyksellä.
-Testikoneelle tunneli kulkee samoin markon kautta:
-`ssh -N -J marko -L 8765:127.0.0.1:8765 root@192.168.1.13`.
+Hyppykoneen kautta tunneli avataan samoin:
+`ssh -N -J <hyppykone> -L 8765:127.0.0.1:8765 <käyttäjä>@<etäkone>`.
 
 | | stdio SSH:n yli | HTTP + tunneli |
 |---|---|---|
