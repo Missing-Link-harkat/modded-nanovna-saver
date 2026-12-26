@@ -1,6 +1,7 @@
 """--mcp-allow-input: device_input permission for a headless test machine
 (litevna-openvna#187)."""
 
+import json
 import sys
 
 import pytest
@@ -121,7 +122,8 @@ def _call_device_input(tmp_path, monkeypatch, standing):
             await c.call_tool("device_connect", {"port": "virtual"})
             info = await c.call_tool("device_info", {})
             res = await c.call_tool("device_input", {"command": "input wheel 1"})
-            return info.content[0].text, res.content[0].text
+            # parsed: the spacing of the JSON text depends on the mcp version
+            return json.loads(info.content[0].text), res.content[0].text
 
     t = threading.Thread(target=lambda: box.setdefault("r", asyncio.run(go())))
     t.start()
@@ -139,13 +141,14 @@ def _call_device_input(tmp_path, monkeypatch, standing):
 
 def test_device_input_refused_without_the_option(tmp_path, monkeypatch):
     info, text = _call_device_input(tmp_path, monkeypatch, standing=False)
-    assert '"allowed": false' in info
+    assert info["ui_control"] == {"allowed": False, "granted": None}
     assert "käyttöliittymän ohjaus ei ole sallittu" in text
 
 
 def test_device_input_passes_the_permission_with_the_option(
         tmp_path, monkeypatch):
     info, text = _call_device_input(tmp_path, monkeypatch, standing=True)
-    assert '"allowed": true' in info and "--mcp-allow-input" in info
+    assert info["ui_control"]["allowed"] is True
+    assert "--mcp-allow-input" in info["ui_control"]["granted"]
     assert "ei ole sallittu" not in text  # past the permission gate
-    assert '"output": "ok: input wheel 1"' in text  # and it ran
+    assert json.loads(text)["output"] == "ok: input wheel 1"  # and it ran
