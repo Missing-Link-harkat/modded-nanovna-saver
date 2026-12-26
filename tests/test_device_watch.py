@@ -7,6 +7,7 @@ if it were a LiteVNA on USB port path "1-1".
 """
 
 import asyncio
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -41,6 +42,11 @@ def _dev(root, name, vid, pid, product="", ifaces=(), serial="ZN406001"):
             (i / "tty" / tty).mkdir(parents=True)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="sysfs is Linux only; its interface names (1-1:1.0) have a colon, "
+    "which Windows does not allow in a file name",
+)
 def test_scan_sysfs_states(tmp_path):
     _dev(tmp_path, "1-1", 0x04B4, 0x0008, "ZN406-VNA",
          [(0x02, "ttyACM0"), (0x0A, None)])
