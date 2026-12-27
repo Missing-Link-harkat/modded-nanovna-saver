@@ -314,7 +314,7 @@ def test_device_reset_app_and_dfu_never(tmp_path, monkeypatch):
         ("device_reset", {"target": "dfu"}),
     ])
     _close(window)
-    assert '"command": "reset"' in out[0]
+    assert json.loads(out[0])["command"] == "reset"
     assert "reset dfu" not in window.vna.shell_log
     assert '"command"' not in out[1]  # refused by the schema
 
@@ -327,9 +327,9 @@ def test_with_allow_device_usb_mode_and_loader_are_sent(tmp_path, monkeypatch):
         ("device_info", {}),
     ])
     _close(window)
-    assert '"command": "usb mode storage --for 30"' in out[0]
+    assert json.loads(out[0])["command"] == "usb mode storage --for 30"
     assert "5–600" in out[1]
-    assert '"command": "reset loader"' in out[2]
+    assert json.loads(out[2])["command"] == "reset loader"
     assert json.loads(out[3])["device_control"]["allowed"] is True
 
 
