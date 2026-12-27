@@ -1063,6 +1063,12 @@ class SaverAPI:
             return result
         local = self._path(f"hires/{Path(st.file).name}", (".s1p",))
         local.parent.mkdir(parents=True, exist_ok=True)
+        # the device numbers files per folder and card, so the same name can
+        # be another measurement: never write over an earlier copy
+        stem, n = local.stem, 2
+        while local.exists() and local.read_bytes() != data:
+            local = local.with_name(f"{stem}_{n}.s1p")
+            n += 1
         local.write_bytes(data)
         result["local_file"] = str(local)
         ts = Touchstone()

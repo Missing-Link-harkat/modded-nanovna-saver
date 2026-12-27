@@ -94,6 +94,31 @@ def test_fetch_file_checks_every_chunk_and_the_whole():
         Hires.fetch_file(lambda c, t: ["?fs get: X: no such file"], "X")
 
 
+@pytest.mark.parametrize("bad", [
+    ["data x28 128 00000000 AAAA"],  # damaged number
+    ["data 0 128 zz000000 AAAA"],  # damaged CRC field
+    ["data 0 128 00000000 A?AA"],  # damaged base64
+    ["da"],
+    [],
+    OSError("no prompt in time"),
+])
+def test_any_damaged_or_missing_reply_is_asked_again(bad):
+    data = bytes(range(200))
+    card = FakeCard(data)
+    pending = [bad]
+
+    def shell(cmd, timeout):
+        if len(cmd.split()) == 4 and pending:
+            reply = pending.pop()
+            if isinstance(reply, OSError):
+                raise reply
+            return reply
+        return card(cmd, timeout)
+
+    assert Hires.fetch_file(shell, "A.s1p") == data
+    assert not pending
+
+
 # --- end to end on the virtual device through MCP ------------------------
 
 mcp = pytest.importorskip("mcp")
@@ -188,6 +213,18 @@ def test_plan_run_and_data(saver):
     # the job is over: normal commands work again
     assert ok(call(saver, "device_hires_status"))["state"] == "done"
     ok(call(saver, "sweep_get"))
+
+
+@e2e
+def test_an_earlier_copy_with_the_same_name_is_kept(saver):
+    _, window, _, ws = saver
+    # what another card or antenna folder left under the next file name
+    name = f"same_{window.vna.hires.run + 1:03d}.s1p"
+    (ws / "hires").mkdir(exist_ok=True)
+    (ws / "hires" / name).write_bytes(b"! another measurement\n")
+    res = ok(call(saver, "device_hires_run", {**GRID, "name": "same"}))
+    assert (ws / "hires" / name).read_bytes() == b"! another measurement\n"
+    assert res["local_file"].endswith(f"{name[:-4]}_2.s1p")
 
 
 @e2e

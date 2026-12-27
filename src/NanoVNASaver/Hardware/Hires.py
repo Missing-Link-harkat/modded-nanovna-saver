@@ -135,6 +135,22 @@ def parse_status(lines: list[str]) -> Status:
     return status
 
 
+def _chunk(reply: list[str], offset: int) -> bytes:
+    """The bytes of one `data <offset> <length> <crc> <base64>` reply, or
+    b"" when any part of it is damaged (the caller asks again)."""
+    p = reply[0].split() if reply else []
+    if len(p) != 5 or p[0] != "data":
+        return b""
+    try:
+        at, length, crc = int(p[1]), int(p[2]), int(p[3], 16)
+        chunk = base64.b64decode(p[4], validate=True)
+    except ValueError:
+        return b""
+    if at != offset or length != len(chunk) or zlib.crc32(chunk) != crc:
+        return b""
+    return chunk
+
+
 def fetch_file(
     shell: Shell,
     path: str,
@@ -155,18 +171,12 @@ def fetch_file(
     while len(out) < size:
         if cancelled is not None and cancelled():
             raise HiresError("tiedoston haku keskeytettiin")
-        reply = shell(f"fs get {path} {len(out)}", 5.0)
-        p = reply[0].split() if reply else []
-        chunk = b""
-        ok = len(p) == 5 and p[0] == "data" and int(p[1]) == len(out)
-        if ok:
-            try:
-                chunk = base64.b64decode(p[4], validate=True)
-            except ValueError:
-                ok = False
-            ok = ok and len(chunk) == int(p[2]) and (
-                zlib.crc32(chunk) & 0xFFFFFFFF) == int(p[3], 16)
-        if not ok or not chunk:
+        try:
+            reply = shell(f"fs get {path} {len(out)}", 5.0)
+        except OSError as exc:  # no prompt in time: ask for the chunk again
+            reply = [str(exc)]
+        chunk = _chunk(reply, len(out))
+        if not chunk:
             bad += 1
             if bad > retries:
                 raise HiresError(f"fs get {path}: liikaa virheitä kohdassa "
