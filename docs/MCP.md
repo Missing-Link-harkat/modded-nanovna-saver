@@ -339,8 +339,8 @@ Mittaus laitteella vaihe vaiheelta: [MCP-laitemittaus-191.md](MCP-laitemittaus-1
 | työkalu | taso | laitteelle | huom. |
 |---|---|---|---|
 | `sd_list(path)` | read | `fs ls [dir]` | |
-| `sd_get(path)` | read | `fs get NAME [OFF]` | enintään 256 KiB, CRC-32 tarkistetaan palakohtaisesti ja kokonaan |
-| `sd_put(file, dest)` | persist | `fs put` / `fs chunk` / `fs done` | vain työhakemiston tiedostoja; virheessä `fs abort` |
+| `sd_get(path)` | read | `fs get NAME [OFF]` | enintään 256 KiB, CRC-32 tarkistetaan palakohtaisesti ja kokonaan; STOP keskeyttää |
+| `sd_put(file, dest)` | persist | `fs put` / `fs chunk` / `fs done` | vain työhakemiston tiedostoja, enintään 1 MiB (vähintään 7 min); virheessä ja STOPissa `fs abort` |
 | `device_reset(target)` | act | `reset` | `target="app"` (oletus); sen jälkeen `device_wait("app", expect_change=true)` |
 | `device_reset(target="loader")` | act + laitehuolto | `reset loader` | loaderista pääsee pois vain laitteen ääressä |
 | `device_usb_mode(mode, seconds)` | act + laitehuolto | `usb mode storage --for N` | vain `storage`, aina ajastimella 5–600 s; laite palaa itse Control-tilaan |
@@ -357,6 +357,9 @@ Mittaus laitteella vaihe vaiheelta: [MCP-laitemittaus-191.md](MCP-laitemittaus-1
   `<työhakemisto>/deploy_reports/`. Tulos: `verdict` (`PASS`/`FAIL`/`EI MITATTU` paluukoodista 0/1/2),
   vaiheet, raporttitiedosto ja sen sisältö. Sen jälkeen `device_wait("app", expect_change=true)` ja
   `device_connect`.
+- SD-polun osissa kelpaavat vain tulostettavat ASCII-merkit ilman välilyöntejä: laitteen komentotulkki
+  katkaisee nimen välilyöntiin. Muunnimiselle tiedostolle anna `sd_put`:ssa `dest`.
+- `sd_get` ja `sd_put` ajetaan säikeessä. Siirron aikana muut laitetta käyttävät toiminnot hylätään.
 - `sd_put` ja `firmware_deploy` tarkistavat pyynnön ennen kuittausta. Puuttuva tai kelvoton tiedosto ja
   `firmware_deploy`ssa myös puuttuva laitehuollon lupa tai `--deploy-fw`-polku hylätään kysymättä.
 - Kuittaus ikkunattomassa tilassa: `sd_put` ja `firmware_deploy` ovat persist-tasoa, joten ne kysyvät

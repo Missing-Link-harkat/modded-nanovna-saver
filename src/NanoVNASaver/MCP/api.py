@@ -35,7 +35,8 @@ import math
 import sys
 import threading
 import time
-from concurrent.futures import Future
+from collections.abc import Callable
+from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -118,14 +119,16 @@ def _precheck_deploy(api: "SaverAPI", file: str, **_: Any) -> None:
 
 
 def _confirm_deploy(file: str, via: str = "usb", dry_run: bool = True,
-                    **_: Any) -> str:
+                    skip_smoke: bool = False, **_: Any) -> str:
     if dry_run:
         return (f"Tekoäly haluaa kokeilla laiteohjelmiston {file} asennusta "
                 f"KUIVAHARJOITUKSENA (--dry-run, via {via}): mitään ei "
                 "flashata. Saver irrottaa laitteen ajon ajaksi. Sallitaanko?")
     return (f"Tekoäly haluaa FLASHATA laiteohjelmiston {file} laitteeseen "
-            f"(via {via}) tools/deploy_fw.py:llä ja ajaa savutestin. Laite "
-            "käynnistyy uudelleen. Sallitaanko?")
+            f"(via {via}) tools/deploy_fw.py:llä"
+            + (". SAVUTESTI OHITETAAN (skip_smoke), joten toimivuutta ei "
+               "tarkisteta." if skip_smoke else " ja ajaa savutestin.")
+            + " Laite käynnistyy uudelleen. Sallitaanko?")
 
 
 def _confirm_shell(command: str, **_: Any) -> str:
@@ -292,6 +295,8 @@ class SaverAPI:
         # litevna-openvna tools/deploy_fw.py for firmware_deploy (#182)
         self.deploy_fw = deploy_fw
         self.last_error = ""
+        # the running sd_get / sd_put, see _transfer
+        self._transfer_thread: threading.Thread | None = None
         orig_show_error = app.showError
 
         def show_error(text: str) -> None:
@@ -327,6 +332,9 @@ class SaverAPI:
             raise ActionError(
                 "Pyyhkäisy on käynnissä. Odota tai käytä sweep_stop."
             )
+        transfer = self._transfer_thread
+        if transfer not in (None, threading.current_thread()):
+            raise ActionError("SD-kortin tiedostonsiirto on käynnissä. Odota.")
 
     def _require_device(self) -> None:
         if not self.app.vna.connected():
@@ -680,6 +688,10 @@ class SaverAPI:
         drops_after_reply: the whole reply comes first and USB drops
         before the prompt (usb mode storage); a dead port is then fine
         once at least one reply line has arrived."""
+        try:
+            device_tools.check_command(cmd)
+        except device_tools.DeviceToolError as exc:
+            raise ActionError(str(exc)) from exc
         self._require_device()
         self._require_idle()
         if not self._our_firmware():
@@ -771,6 +783,54 @@ class SaverAPI:
         return {"command": cmd, "output": "\n".join(lines),
                 "back_in_s": int(seconds)}
 
+    def _transfer(self, limit_s: float,
+                  work: Callable[[device_tools.Run], dict]) -> Pending:
+        """Run an SD transfer in a thread, so that Saver stays usable and
+        STOP takes effect between chunks. limit_s must be below the action's
+        timeout: the transfer then ends itself, with `fs abort`."""
+        self._require_device()
+        self._require_idle()
+        fut: Future = Future()
+        deadline = time.monotonic() + limit_s
+        mcp = getattr(self.app, "mcp", None)
+        control = mcp.control if mcp is not None else None
+        was_allowed = control is not None and control.allowed
+
+        def run(cmd: str) -> list[str]:
+            if cmd != "fs abort":
+                if was_allowed and not control.allowed:
+                    raise ActionError(
+                        "Käyttäjä painoi STOP. Tiedostonsiirto keskeytettiin.")
+                if fut.cancelled():
+                    raise ActionError("Tiedostonsiirto peruttiin.")
+                if time.monotonic() > deadline:
+                    raise ActionError(
+                        f"Tiedostonsiirto ei valmistunut {limit_s:.0f} s:ssa.")
+            return self._lines(cmd)
+
+        def body() -> None:
+            result: dict = {}
+            error: Exception | None = None
+            try:
+                result = work(run)
+            except ActionError as exc:
+                error = exc
+            except Exception as exc:  # pylint: disable=broad-except
+                error = ActionError(str(exc) or type(exc).__name__)
+            self._transfer_thread = None
+            try:
+                if error is not None:
+                    fut.set_exception(error)
+                else:
+                    fut.set_result(result)
+            except InvalidStateError:  # cancelled: nobody waits any more
+                pass
+
+        self._transfer_thread = threading.Thread(
+            target=body, name="sd_transfer", daemon=True)
+        self._transfer_thread.start()
+        return Pending(fut)
+
     @action(
         "sd_list",
         risk=Risk.READ,
@@ -793,20 +853,20 @@ class SaverAPI:
         gui=("MCP only: no Saver control (device SD card)",),
         timeout=300.0,
     )
-    def sd_get(self, path: str) -> dict:
+    def sd_get(self, path: str) -> Pending:
         """Read one file from the device's SD card (e.g. "MEAS/M0001.S1P"),
         at most 256 KiB, checked with CRC-32. Returns {path, size, text}
         for UTF-8 text, else {path, size, base64}."""
-        try:
-            data = device_tools.sd_get(self._lines, path)
-        except device_tools.DeviceToolError as exc:
-            raise ActionError(str(exc)) from exc
-        try:
-            return {"path": path, "size": len(data),
-                    "text": data.decode("utf-8")}
-        except UnicodeDecodeError:
-            return {"path": path, "size": len(data),
-                    "base64": base64.b64encode(data).decode("ascii")}
+        def work(run: device_tools.Run) -> dict:
+            data = device_tools.sd_get(run, path)
+            try:
+                return {"path": path, "size": len(data),
+                        "text": data.decode("utf-8")}
+            except UnicodeDecodeError:
+                return {"path": path, "size": len(data),
+                        "base64": base64.b64encode(data).decode("ascii")}
+
+        return self._transfer(280.0, work)
 
     def _sd_put_source(self, file: str, dest: str | None) -> Path:
         """The file sd_put would send, or ActionError if it would refuse."""
@@ -828,18 +888,18 @@ class SaverAPI:
         precheck=_precheck_sd_put,
         timeout=900.0,
     )
-    def sd_put(self, file: str, dest: str | None = None) -> dict:
+    def sd_put(self, file: str, dest: str | None = None) -> Pending:
         """Copy a file from Saver's work folder (see file_list) to the
         device's SD card as `dest` ("NAME" or "FOLDER/NAME", the folder must
-        exist; default: the file name). An existing file is replaced; the
-        device keeps it only if its CRC-32 matches. The user confirms every
-        call. Returns {path, size, crc32, reply}."""
+        exist; default: the file name; no spaces). At most 1 MiB, which
+        takes 7 minutes or more. An existing file is replaced; the device
+        keeps it only if its CRC-32 matches. The user confirms every call.
+        Returns {path, size, crc32, reply}."""
         src = self._sd_put_source(file, dest)
-        try:
-            return device_tools.sd_put(self._lines, dest or src.name,
-                                       src.read_bytes())
-        except device_tools.DeviceToolError as exc:
-            raise ActionError(str(exc)) from exc
+        data = src.read_bytes()
+        return self._transfer(
+            880.0,
+            lambda run: device_tools.sd_put(run, dest or src.name, data))
 
     def _deploy_source(self, file: str) -> tuple[Path, Path]:
         """(deploy_fw.py, image) firmware_deploy would run, or ActionError
@@ -1695,4 +1755,3 @@ def _pixmap_png(pixmap: Any) -> bytes:
     buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
     pixmap.save(buf, "PNG")
     return bytes(buf.data())
-

@@ -50,11 +50,17 @@ Run = Callable[[str], list[str]]
 
 CHUNK = 128  # raw bytes per fs chunk: 172 base64 chars in a 255-byte line
 MAX_SD_GET = 256 * 1024
-MAX_SD_PUT = 4 * 1024 * 1024
+# One chunk takes at least 50 ms (VNA.WAIT), so 1 MiB is 7 minutes or more;
+# a bigger file would not fit in the 15 minutes sd_put has.
+MAX_SD_PUT = 1024 * 1024
 MAX_RETRIES = 3
 USB_SECONDS = (5, 600)  # firmware src/ui/usb_mode_menu.h
 
-_NAME_PART = re.compile(r"^[^.\\:/][^\\:/]{0,59}$")
+# Printable ASCII without space, \ : and /. A control character would end the
+# command line, and the firmware shell splits its arguments at spaces and has
+# no quoting. Use fullmatch: "$" also accepts a trailing newline.
+_NAME_PART = re.compile(r"(?!\.)[!-.0-9;-\[\]-~]{1,60}")
+_COMMAND = re.compile(r"[ -~]+")
 
 
 class DeviceToolError(RuntimeError):
@@ -64,23 +70,34 @@ class DeviceToolError(RuntimeError):
 def check_sd_path(path: str, max_parts: int) -> str:
     """Same rules as the firmware (core/xfer.h xfer_name_check): parts of
     1-60 characters, not starting with '.', no '\\' or ':'; PUT.TMP is the
-    firmware's own temporary file."""
-    p = path.strip().strip("/")
+    firmware's own temporary file. Stricter here: only printable ASCII
+    without spaces, because the name becomes part of a command line."""
+    p = path.strip("/")
     parts = p.split("/") if p else []
     if not parts or len(parts) > max_parts:
         raise DeviceToolError(
-            f"SD-polku '{path}' ei kelpaa: enintään {max_parts} osaa "
+            f"SD-polku {path!r} ei kelpaa: enintään {max_parts} osaa "
             "(esim. NIMI tai KANSIO/NIMI)."
         )
     for part in parts:
-        if not _NAME_PART.match(part):
+        if not _NAME_PART.fullmatch(part):
             raise DeviceToolError(
-                f"SD-polun osa '{part}' ei kelpaa: 1–60 merkkiä, ei alussa "
-                "pistettä, ei merkkejä \\ tai :."
+                f"SD-polun osa {part!r} ei kelpaa: 1–60 tulostettavaa "
+                "ASCII-merkkiä, ei välilyöntejä, ei alussa pistettä, ei "
+                "merkkejä \\ tai :."
             )
     if parts[-1].upper() == "PUT.TMP":
         raise DeviceToolError("PUT.TMP on laiteohjelmiston oma väliaikaistiedosto.")
     return "/".join(parts)
+
+
+def check_command(cmd: str) -> str:
+    """Refuse anything but one line of printable ASCII: a control character
+    could end the command and start another one."""
+    if not _COMMAND.fullmatch(cmd):
+        raise DeviceToolError(f"Komento {cmd!r} ei kelpaa: vain yksi rivi "
+                              "tulostettavia ASCII-merkkejä.")
+    return cmd
 
 
 def _first_error(lines: list[str]) -> str | None:
@@ -91,12 +108,43 @@ def _crc(data: bytes) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
+def _ask(run: Run, cmd: str) -> list[str]:
+    """run(cmd), but a reply damaged beyond ASCII is an empty reply, so the
+    caller's retries see it (UnicodeDecodeError is a ValueError)."""
+    try:
+        return run(cmd)
+    except ValueError:
+        return []
+
+
+def _chunk(reply: str, offset: int) -> bytes:
+    """The bytes of one "data OFF LEN CRC B64" line, or b"" when any part of
+    it is damaged (the caller asks again)."""
+    parts = reply.split()
+    if len(parts) != 5 or parts[0] != "data":
+        return b""
+    try:
+        at, length, crc = int(parts[1]), int(parts[2]), int(parts[3], 16)
+        chunk = base64.b64decode(parts[4], validate=True)
+    except ValueError:
+        return b""
+    if at != offset or length != len(chunk) or crc != _crc(chunk):
+        return b""
+    return chunk
+
+
+def _written(line: str) -> int | None:
+    """The byte count of "ok N" / "?retry N why", or None if damaged."""
+    parts = line.split()
+    return int(parts[1]) if len(parts) > 1 and parts[1].isdecimal() else None
+
+
 # --- SD card --------------------------------------------------------------
 
 def sd_list(run: Run, path: str = "/") -> dict:
-    cmd = "fs ls" if path.strip() in ("", "/") else (
+    cmd = "fs ls" if path in ("", "/") else (
         f"fs ls {check_sd_path(path, 3)}")
-    lines = run(cmd)
+    lines = _ask(run, cmd)
     err = _first_error(lines)
     if err:
         raise DeviceToolError(f"{cmd}: {err}")
@@ -117,7 +165,7 @@ def sd_list(run: Run, path: str = "/") -> dict:
 
 def sd_get(run: Run, path: str, max_bytes: int = MAX_SD_GET) -> bytes:
     name = check_sd_path(path, 3)
-    head = run(f"fs get {name}")
+    head = _ask(run, f"fs get {name}")
     err = _first_error(head)
     if err:
         raise DeviceToolError(f"fs get {name}: {err}")
@@ -133,7 +181,7 @@ def sd_get(run: Run, path: str, max_bytes: int = MAX_SD_GET) -> bytes:
     while len(data) < size:
         off = len(data)
         for _ in range(MAX_RETRIES):
-            lines = run(f"fs get {name} {off}")
+            lines = _ask(run, f"fs get {name} {off}")
             reply = next((ln for ln in lines
                           if ln.startswith(("data ", "eof", "?"))), "")
             if reply.startswith("eof"):
@@ -141,13 +189,10 @@ def sd_get(run: Run, path: str, max_bytes: int = MAX_SD_GET) -> bytes:
                     f"{name}: tiedosto loppui kohdassa {off}/{size}.")
             if reply.startswith("?"):
                 raise DeviceToolError(f"fs get {name} {off}: {reply}")
-            parts = reply.split()
-            if len(parts) == 5 and int(parts[1]) == off:
-                chunk = base64.b64decode(parts[4])
-                if (len(chunk) == int(parts[2])
-                        and _crc(chunk) == int(parts[3], 16)):
-                    data += chunk
-                    break
+            chunk = _chunk(reply, off)
+            if chunk:
+                data += chunk
+                break
         else:
             raise DeviceToolError(
                 f"{name}: palan {off} siirto epäonnistui {MAX_RETRIES} kertaa.")
@@ -168,28 +213,33 @@ def check_sd_put(path: str, size: int) -> str:
 def sd_put(run: Run, path: str, data: bytes) -> dict:
     name = check_sd_put(path, len(data))
     crc = _crc(data)
-    lines = run(f"fs put {name} {len(data)} {crc:08x}")
-    if not any(ln.startswith("ready") for ln in lines):
-        raise DeviceToolError(f"fs put {name}: {_first_error(lines) or lines!r}")
     try:
+        lines = _ask(run, f"fs put {name} {len(data)} {crc:08x}")
+        if not any(ln.startswith("ready") for ln in lines):
+            raise DeviceToolError(
+                f"fs put {name}: {_first_error(lines) or lines!r}")
         written = 0
         retries = 0
         while written < len(data):
             chunk = data[written:written + CHUNK]
             b64 = base64.b64encode(chunk).decode("ascii")
-            lines = run(f"fs chunk {written} {_crc(chunk):08x} {b64}")
-            ok = next((ln for ln in lines if ln.startswith("ok ")), None)
-            if ok is not None:
-                written = int(ok.split()[1])
+            lines = _ask(run, f"fs chunk {written} {_crc(chunk):08x} {b64}")
+            ok = next((ln for ln in lines if ln.startswith("ok ")), "")
+            if _written(ok) == written + len(chunk):
+                written += len(chunk)
                 retries = 0
                 continue
-            retry = next((ln for ln in lines if ln.startswith("?retry")), None)
+            err = _first_error(lines)
+            retry = err is not None and err.startswith("?retry")
             retries += 1
-            if retry is None or retries > MAX_RETRIES:
-                raise DeviceToolError(
-                    f"fs chunk {written}: {_first_error(lines) or lines!r}")
-            written = int(retry.split()[1])
-        lines = run("fs done")
+            if (err and not retry) or retries > MAX_RETRIES:
+                raise DeviceToolError(f"fs chunk {written}: {err or lines!r}")
+            # A damaged reply: send the same chunk again. The firmware
+            # answers "ok" to a repeat of the last chunk (xfer_chunk_check).
+            at = _written(err) if err else None
+            if at is not None and at <= len(data):
+                written = at
+        lines = _ask(run, "fs done")
         done = next((ln for ln in lines if ln.startswith("done ")), None)
         if done is None:
             raise DeviceToolError(f"fs done: {_first_error(lines) or lines!r}")

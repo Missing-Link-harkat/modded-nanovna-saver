@@ -67,6 +67,8 @@ class FakeShell:
                 self.corrupt_once_at = None
                 return [f"?retry {len(buf)} chunk crc"]
             data = base64.b64decode(b64)
+            if crc(data) == c and off + len(data) == len(buf):
+                return [f"ok {len(buf)}"]  # a repeat of the last chunk
             if crc(data) != c or off != len(buf):
                 return [f"?retry {len(buf)} offset"]
             buf += data
@@ -100,7 +102,9 @@ def test_sd_put_aborts_on_error_and_refuses_bad_names():
     sh = FakeShell()
     with pytest.raises(dt.DeviceToolError, match="no such folder"):
         dt.sd_put(sh, "NODIR/X.BIN", b"x")
-    for bad in ("", ".hidden", "A:B", "PUT.TMP", "a/b/c", "x" * 61):
+    for bad in ("", ".hidden", "A:B", "A\\B", "PUT.TMP", "a/b/c", "x" * 61,
+                "a//b", "MY FILE.TXT", " A", "A ", "A\tB", "A\0", "A\x7f",
+                "\u00c4.TXT"):
         with pytest.raises(dt.DeviceToolError):
             dt.check_sd_path(bad, 2)
     with pytest.raises(dt.DeviceToolError):
@@ -132,6 +136,83 @@ def test_sd_list_and_get_errors():
         dt.sd_get(sh, "NOPE.TXT")
     with pytest.raises(dt.DeviceToolError, match="enintään"):
         dt.sd_get(sh, "A.S1P", max_bytes=4)
+
+
+@pytest.mark.parametrize("brk", ["\n", "\r", "\r\n"])
+@pytest.mark.parametrize("path", ["MEAS{}version", "MEAS{}", "{}MEAS", "{}",
+                                  "MEAS/A{}/B"])
+def test_sd_path_cannot_carry_a_second_command(brk, path):
+    bad = path.format(brk)
+    sh = FakeShell()
+    for call in (lambda: dt.sd_list(sh, bad), lambda: dt.sd_get(sh, bad),
+                 lambda: dt.sd_put(sh, bad, b"x")):
+        with pytest.raises(dt.DeviceToolError, match="ei kelpaa"):
+            call()
+    assert sh.log == []
+
+
+def test_sd_path_accepts_the_firmware_names():
+    for good in ("A", "MEAS/M0001.S1P", "a-b_c~1.(x)[y];z", "x" * 60):
+        assert dt.check_sd_path(good, 2) == good
+    assert dt.check_sd_path("/MEAS/", 2) == "MEAS"
+
+
+def test_check_command_is_one_printable_line():
+    assert dt.check_command("fs ls MEAS") == "fs ls MEAS"
+    for bad in ("", "a\nb", "a\n", "a\rb", "a\0", "\u00e4"):
+        with pytest.raises(dt.DeviceToolError):
+            dt.check_command(bad)
+
+
+def _garble_once(sh, prefix, bad):
+    """sh, but the first reply to a `prefix` command is damaged after the
+    device has handled the command."""
+    left = [bad]
+
+    def run(cmd):
+        reply = sh(cmd)
+        if cmd.startswith(prefix) and left:
+            what = left.pop()
+            if isinstance(what, Exception):
+                raise what
+            return what
+        return reply
+    return run
+
+
+NOT_ASCII = UnicodeDecodeError("ascii", b"\xff", 0, 1, "damaged")
+
+
+@pytest.mark.parametrize("bad", [
+    ["data x 4 zz AAAA"], ["data 0 x 00000000 AAAA"], ["data 0 3 zz AAAA"],
+    ["data 0 3 00000000 A"], ["data 0 3"], ["dat"], [], NOT_ASCII,
+])
+def test_sd_get_asks_again_after_a_damaged_reply(bad):
+    sh = FakeShell({"A.BIN": b"abc"})
+    assert dt.sd_get(_garble_once(sh, "fs get A.BIN 0", bad), "A.BIN") == b"abc"
+
+
+@pytest.mark.parametrize("bad", [
+    ["ok 1x8"], ["ok"], ["ok 64"], ["o"], [], ["?retry"], ["?retry zz crc"],
+    ["?retry 99999 crc"], NOT_ASCII,
+])
+def test_sd_put_sends_the_chunk_again_after_a_damaged_reply(bad):
+    data = bytes(range(256)) + b"end"
+    sh = FakeShell()
+    dt.sd_put(_garble_once(sh, "fs chunk 128", bad), "A.BIN", data)
+    assert sh.files["A.BIN"] == data
+
+
+def test_sd_get_gives_up_when_every_reply_is_damaged():
+    sh = FakeShell({"A.BIN": b"abc"})
+
+    def run(cmd):
+        reply = sh(cmd)
+        return ["data x 4 zz AAAA"] if cmd == "fs get A.BIN 0" else reply
+
+    with pytest.raises(dt.DeviceToolError, match="epäonnistui"):
+        dt.sd_get(run, "A.BIN")
+    assert sh.log.count("fs get A.BIN 0") == dt.MAX_RETRIES
 
 
 # --- reset and USB mode -------------------------------------------------------
@@ -435,3 +516,80 @@ def test_firmware_deploy_valid_call_is_asked_and_can_be_declined(
     assert all("ei hyväksynyt" in text for text in out)
     assert connected
     assert not (tmp_path / "deploy_reports").exists()
+
+
+def test_deploy_question_says_when_the_smoke_test_is_skipped():
+    from NanoVNASaver.MCP.api import _confirm_deploy
+    text = _confirm_deploy("fw.bin", dry_run=False, skip_smoke=True)
+    assert "FLASHATA" in text and "SAVUTESTI OHITETAAN" in text
+    assert "ajaa savutestin" not in text
+    text = _confirm_deploy("fw.bin", dry_run=False)
+    assert "ajaa savutestin" in text and "OHITETAAN" not in text
+
+
+@pytest.mark.parametrize("brk", ["\n", "\r", "\r\n"])
+def test_sd_tools_never_send_a_second_command(tmp_path, monkeypatch, brk):
+    (tmp_path / "ok.txt").write_text("x")
+    asked = []
+    bad = f"MEAS{brk}version"
+    window, _, out = _session(tmp_path, monkeypatch, False, [
+        ("sd_list", {"path": bad}), ("sd_get", {"path": bad}),
+        ("sd_put", {"file": "ok.txt", "dest": bad}),
+    ], elicit=_decliner(asked))
+    from NanoVNASaver.MCP.api import ActionError
+    with pytest.raises(ActionError, match="ei kelpaa"):
+        window.mcp.service.api._lines(f"fs ls{brk}version")
+    _close(window)
+    assert all("ei kelpaa" in text for text in out)
+    assert asked == []
+    assert not any("MEAS" in c or brk in c for c in window.vna.shell_log)
+
+
+def _pump(qapp, done, limit=60):
+    import time
+    deadline = time.monotonic() + limit
+    while not done():
+        qapp.processEvents()
+        time.sleep(0.005)
+        assert time.monotonic() < deadline
+
+
+def test_sd_put_runs_in_a_thread_and_stop_aborts_it(tmp_path, monkeypatch):
+    import threading
+
+    from NanoVNASaver.MCP.api import ActionError
+    (tmp_path / "big.bin").write_bytes(bytes(1000))
+    window, qapp, _ = _session(tmp_path, monkeypatch, False, [])
+    api = window.mcp.service.api
+    api._our_firmware()  # asked before the shell is replaced
+    sh = FakeShell()
+    at_chunk, go = threading.Event(), threading.Event()
+
+    def exec_command(cmd, wait=0.0):
+        if cmd == "version":
+            return iter(["Version 1.0.0", "proto 1.0"])
+        if cmd.startswith("fs chunk 128"):
+            at_chunk.set()
+            assert go.wait(60)
+        return iter(sh(cmd))
+
+    monkeypatch.setattr(window.vna, "exec_command", exec_command)
+    pending = api.sd_put("big.bin")  # returns at once
+    _pump(qapp, at_chunk.is_set)
+    with pytest.raises(ActionError, match="tiedostonsiirto on käynnissä"):
+        api.sd_list("/")  # would cancel the put in the firmware
+    window.mcp.control.stop()
+    go.set()
+    _pump(qapp, pending.future.done)
+    with pytest.raises(ActionError, match="STOP"):
+        pending.future.result()
+    assert sh.log[-1] == "fs abort" and sh.files == {}
+    assert not any(c.startswith("fs chunk 256") for c in sh.log)
+
+    # the next transfer works, and reading needs no AI control
+    sh.files["A.TXT"] = b"hello"
+    pending = api.sd_get("A.TXT")
+    _pump(qapp, pending.future.done)
+    assert pending.future.result() == {"path": "A.TXT", "size": 5,
+                                       "text": "hello"}
+    _close(window)
