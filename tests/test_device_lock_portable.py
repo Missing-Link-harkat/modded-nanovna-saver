@@ -5,6 +5,7 @@ Windows branch of device_lock.py is exercised by CI (litevna-openvna#188,
 last EI MITATTU row)."""
 
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -16,11 +17,11 @@ from NanoVNASaver.device_lock import DeviceLock, LockBusy, read_holder
 
 CHILD = textwrap.dedent(
     """
-    import sys, time
+    import os, time
     from NanoVNASaver.device_lock import DeviceLock
     lock = DeviceLock()
     lock.acquire("lapsiprosessi")
-    print("held", flush=True)
+    print("held", os.getpid(), flush=True)
     time.sleep(60)
     """
 )
@@ -34,6 +35,21 @@ def path(tmp_path, monkeypatch):
     return p
 
 
+class Child:
+    """The process that holds the lock. In a Windows venv python.exe is a
+    launcher that runs the real Python as its child process, so Popen.pid
+    is not the holder's pid; the holder reports its own."""
+
+    def __init__(self, proc: subprocess.Popen, pid: int) -> None:
+        self.proc = proc
+        self.pid = pid
+
+    def kill(self) -> None:
+        # Windows has no SIGKILL; there SIGTERM is TerminateProcess
+        os.kill(self.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        self.proc.wait(30)  # a launcher exits when the real Python does
+
+
 @pytest.fixture
 def child(path):
     proc = subprocess.Popen(
@@ -42,10 +58,12 @@ def child(path):
         text=True,
         env=dict(os.environ, LITEVNA_LOCK=path),
     )
-    assert proc.stdout.readline().strip() == "held"
-    yield proc
-    proc.kill()
-    proc.wait()
+    word, pid = proc.stdout.readline().split()
+    assert word == "held"
+    holder = Child(proc, int(pid))
+    yield holder
+    if proc.poll() is None:
+        holder.kill()
 
 
 def test_second_process_is_refused_and_sees_the_holder(path, child):
@@ -61,7 +79,6 @@ def test_second_process_is_refused_and_sees_the_holder(path, child):
 
 def test_lock_frees_when_the_holder_process_dies(path, child):
     child.kill()
-    child.wait()
     lock = DeviceLock()
     deadline = time.time() + 10
     while lock.busy_by_other() and time.time() < deadline:
