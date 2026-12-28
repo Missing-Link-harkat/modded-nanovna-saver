@@ -214,6 +214,16 @@ def main():
         # stdio reader thread can still be blocked on sys.stdin, and normal
         # interpreter shutdown then aborts ("could not acquire lock for
         # <stdin>"), so leave without it.
+        #
+        # Destroy the Qt objects first, while Python still works. On Windows
+        # os._exit() is ExitProcess(), which runs DLL cleanup: shiboken then
+        # deletes the widgets still alive, their destroyed() signal calls
+        # into PySide's dead Python state, and the process ends with an
+        # access violation (0xC0000005) instead of exit code 0. Not with a
+        # sweep thread that is stuck: Qt aborts if a running QThread is
+        # destroyed.
+        if not window.worker.isRunning():
+            app.shutdown()
         logging.shutdown()
         sys.stderr.flush()
         os._exit(0)
