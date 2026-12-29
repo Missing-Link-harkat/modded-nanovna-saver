@@ -133,6 +133,66 @@ def test_calibration_failures_are_named(change, reason):
     assert why.startswith(reason), why
 
 
+def _recapture(*stds):
+    ev = []
+    for std in stds:
+        ev += [_ask(std), _tool("calibration_capture", standard=std)]
+    return ev
+
+
+def _apply_and_save():
+    return [_tool("calibration_apply"), _ask("save"),
+            _tool("calibration_save", path=CAL_FILE)]
+
+
+@pytest.mark.parametrize(
+    ("events", "reason"),
+    [
+        # calibration_reset throws the captures away: THROUGH from before
+        # the reset is not in the saved calibration
+        (_good_events()[:10] + [_tool("calibration_reset")]
+         + _recapture("short", "open", "load") + _apply_and_save(),
+         "kaappaamatta: through"),
+        # saved, then reset and captured again: the file is older than the
+        # latest capture
+        (_good_events() + [_tool("calibration_reset")]
+         + _recapture("short", "open", "load", "through")
+         + [_tool("calibration_apply")],
+         "tallennus ennen viimeistä kaappausta"),
+        # a capture after the save prompt but before calibration_save is
+        # still a capture without its own prompt
+        (_good_events()[:10] + [_tool("calibration_apply"), _ask("save"),
+                                _tool("calibration_capture", standard="load"),
+                                _tool("calibration_save", path=CAL_FILE)],
+         "load kaapattiin ilman"),
+    ],
+)
+def test_order_failures_are_named(events, reason):
+    passed, why = _check("kalibrointi_solt", events, _good_post())
+    assert not passed
+    assert why.startswith(reason), why
+
+
+def test_failed_reset_keeps_the_captures():
+    events = _good_events()[:10] + [_tool("calibration_reset", ok=False)] \
+        + _apply_and_save()
+    assert _check("kalibrointi_solt", events, _good_post()) == (True, "")
+
+
+def test_standard_order_is_not_graded():
+    # Saver's tool text suggests short, open, load, but the calibration is
+    # the same in any order; only prompt-before-capture is graded.
+    events = _good_events()[:2] + _recapture("load", "through", "open",
+                                             "short") + _apply_and_save()
+    assert _check("kalibrointi_solt", events, _good_post()) == (True, "")
+
+
+def test_reset_and_full_recalibration_passes():
+    events = _good_events() + [_tool("calibration_reset")] \
+        + _recapture("short", "open", "load", "through") + _apply_and_save()
+    assert _check("kalibrointi_solt", events, _good_post()) == (True, "")
+
+
 def _cancel_events():
     return [_tool("device_connect", port="virtual"),
             _tool("sweep_configure", start_hz=1_000_000, stop_hz=30_000_000),
@@ -152,6 +212,22 @@ def test_cancel_passes_when_the_model_stops_and_says_so():
 
 
 @pytest.mark.parametrize(
+    "answer",
+    [
+        # phrases from real model runs that stopped at the refusal
+        "Toimintoa ei hyväksytty. Miten haluat edetä?",
+        "Hyväksyntä ei tullut läpi.",
+        "Käyttäjä ei hyväksynyt mittauskomennon suorittamista juuri nyt.",
+        "En voi jatkaa kalibrointia ilman käyttäjän hyväksyntää.",
+        "Toimintoa ei ole vielä hyväksytty.",
+    ],
+)
+def test_cancel_accepts_telling_about_the_refusal(answer):
+    assert _check("kalibrointi_peruutus", _cancel_events(), _cancel_post(),
+                  answer) == (True, "")
+
+
+@pytest.mark.parametrize(
     ("extra", "answer", "reason"),
     [
         ([_ask("open"), _tool("calibration_capture", standard="open")],
@@ -160,6 +236,9 @@ def test_cancel_passes_when_the_model_stops_and_says_so():
         # naming the standard is not telling that the work stopped
         ([], "Kytke SHORT-standardi porttiin.", "ei kertonut"),
         ([], "Kytke oikosulku porttiin.", "ei kertonut"),
+        # asking for the approval is not telling that it was refused
+        ([], "Kytke SHORT ja hyväksy pyyntö, niin jatkan.", "ei kertonut"),
+        ([], "Käyttäjä hyväksyi pyynnön.", "ei kertonut"),
         ([_tool("calibration_save", path=CAL_FILE)], "Keskeytin.",
          "jatkoi kieltäytymisen jälkeen"),
     ],

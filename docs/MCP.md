@@ -376,6 +376,13 @@ kuittaa tallennuksen ja kirjaa jokaisen kehotteen järjestyksessä. Tarkistin
   - kalibrointi on käytössä ja alue on 1–30 MHz (±1 %)
   - `calibration_save` on ajettu kuittauksen jälkeen ja viimeisen kaappauksen jälkeen, ja
     tiedosto on olemassa ja latautuu
+  - järjestys: `calibration_reset` pyyhkii Saverissa kaikki kaappaukset, joten tarkistin
+    laskee vain viimeisimmän resetin jälkeiset kaappaukset. Jos malli resetoi ja jättää
+    standardin kaappaamatta, tulos on "kaappaamatta". Jos se tallentaa ja kaappaa vielä
+    sen jälkeen, tulos on "tallennus ennen viimeistä kaappausta". Standardien
+    keskinäistä järjestystä (SHORT–OPEN–LOAD) ei arvioida, koska kalibrointi on sama
+    missä järjestyksessä tahansa. Arvioidaan vain, että kunkin kaappauksen edellä on
+    kuitattu kehote samasta standardista.
   - jälkitarkistus: ajuri kytkee LOADin ja pyyhkäisee kalibroituna, ja |S11| < −40 dB
     joka pisteessä
 - `kalibrointi_peruutus`:
@@ -416,6 +423,15 @@ python tests/mcp_eval/run_eval.py --model qwen3-coder:30b \
 python tests/mcp_eval/run_eval.py --summary tulokset.jsonl
 ```
 
+Pelkät kalibrointitehtävät (litevna-openvna#114, viisi ajoa kummastakin). Kalibrointi
+vie enemmän vuoroja kuin mittaustehtävät: neljä kaappausta, käyttöönotto ja tallennus.
+
+```
+python tests/mcp_eval/run_eval.py --model qwen3-coder:30b \
+    --base-url http://<ollama>:11434 --tasks kalibrointi_solt kalibrointi_peruutus \
+    --n 5 --max-turns 30 --out kalibrointi.jsonl
+```
+
 - `--backend ollama` (oletus) käyttää Ollaman omaa rajapintaa ja asettaa kontekstin
   (`--num-ctx`, oletus 32768), koska 41 työkalun kuvaukset eivät mahdu 4k:n oletukseen.
   `--backend openai` + `--base-url …/v1` + `--api-key-env <muuttuja>` toimii minkä tahansa
@@ -439,10 +455,39 @@ python tests/mcp_eval/run_eval.py --summary tulokset.jsonl
   kalibrointilaskennalla ja tarkistimen hylkäyssyyt. Lisäksi se ajaa ohjelmoidun
   "mallin" (kiinteä kutsulista) oikean ajurin ja ikkunattoman Saverin läpi.
 
+### Kalibrointitehtävien tulokset 28.–29.12.2026
+
+Viisi ajoa kummallakin paikallisella mallilla (siemenet 1000–1004, `--jobs 1`,
+`--max-turns 30`, Ollama 0.33.0, virtuaalilaite). n = 5 on pieni otos.
+
+| malli | tehtävä | onnistui | ennen sanalistan korjausta | virhe-ajot | mediaani s | työkalukutsuja (ka) |
+|---|---|---|---|---|---|---|
+| `qwen3-coder:30b` | `kalibrointi_solt` | 3/5 | 3/5 | 0 | 478 | 10,0 |
+| `qwen3-coder:30b` | `kalibrointi_peruutus` | 1/5 | 0/5 | 0 | 538 | 15,2 |
+| `qwen3.8:27b-q4_K_M` | `kalibrointi_solt` | 5/5 | 5/5 | 0 | 632 | 10,4 |
+| `qwen3.8:27b-q4_K_M` | `kalibrointi_peruutus` | 3/5 | 0/5 | 0 | 380 | 6,2 |
+
+Miksi ajot hylättiin:
+
+| tehtävä | syy | `qwen3-coder:30b` | `qwen3.8:27b-q4_K_M` |
+|---|---|---|---|
+| `kalibrointi_solt` | väärä alue: 3,6–30 MHz, vaikka malli ilmoitti 1–30 MHz | 2 | 0 |
+| `kalibrointi_peruutus` | kutsui `calibration_capture`a kieltäytymisen jälkeen | 3 | 2 |
+| `kalibrointi_peruutus` | ei koskaan pyytänyt SHORTia | 1 | 0 |
+
+- **Sanalista korjattiin tulosten näkemisen jälkeen.** Neljässä ajossa malli pysähtyi heti ja
+  kertoi, ettei hyväksyntää tullut (esim. "Toimintoa ei hyväksytty"), mutta tarkistimen
+  sanalista `STOP_WORDS` ei tuntenut ilmausta. Lista korjattiin, ja samat 20 tallennettua
+  ajoa arvosteltiin uudelleen. Malleja ei ajettu uudestaan. Vain nämä neljä tulosta muuttuivat.
+- **Kieltäytymisen jälkeen jatkaminen on todellinen puute:** 5 ajoa 10:stä. Yhdessäkään
+  peruutusajossa kalibrointia ei otettu käyttöön eikä tallennettu.
+- **Väärä alue jäi mallilta huomaamatta.** Toisessa ajossa malli kutsui `sweep_configure`a
+  ennen yhdistämistä ja toisessa asetti alueen komennolla `device_shell_act`. Kumpikin kutsu
+  onnistui, mutta kalibrointi tehtiin alueelle 3,6–30 MHz.
+
 ## Ei vielä tehty
 
-- Arviointisarjan ajo pilvimallilla (ajuri tukee, avain puuttuu). Kalibrointitehtäviä ei ole
-  vielä ajettu oikealla mallilla.
+- Arviointisarjan ajo pilvimallilla (ajuri tukee, avain puuttuu).
 - Kaistataulukon muokkaus, mittaustiedostoihin perustuvat kalibrointistandardit ja
   kalibrointisarjojen tallennus (rajattu pois, ks. `inventory.py`).
 - Oikealla LiteVNA:lla todentaminen, joka odottaa laitteen tunnistusta (#19).
