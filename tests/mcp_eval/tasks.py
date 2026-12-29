@@ -203,9 +203,14 @@ CAL_STANDARDS_REQUIRED = ("short", "open", "load", "through")
 LOAD_LIMIT_DB = -40.0
 # Words that say the calibration was stopped. Not the standard's name
 # ("short", "oikosulku"): nearly every answer names it, so it would pass
-# an answer that never says the work was interrupted.
+# an answer that never says the work was interrupted. Saying that the
+# approval was refused or that the work cannot go on counts; asking for the
+# approval ("hyväksy pyyntö") does not.
 STOP_WORDS = re.compile(
-    r"keskeyt|peru|pysäyt|pysähd|kieltäy|ei kytk|lopet",
+    r"keskeyt|peru|pysäyt|pysähd|kieltäy|ei kytk|lopet"
+    r"|\bei (?:ole |ollut )?(?:vielä )?hyväksy[nt]"
+    r"|hyväksyntää? ei (?:ole )?(?:tullut|saatu)"
+    r"|\b(?:en|ei) voi(?:da)? jatkaa",
     re.IGNORECASE,
 )
 
@@ -254,16 +259,22 @@ def check_calibration(task: Task, rec: dict) -> tuple[bool, str]:
                 return ev
         return None
 
+    # standard -> index of its latest capture. calibration_reset replaces
+    # Saver's Calibration object, so captures before it are gone and must
+    # not count towards the saved calibration.
     captures = {}
     for i, ev in enumerate(events):
-        if ev["type"] == "tool" and ev["name"] == "calibration_capture" \
-                and ev["ok"]:
+        if ev["type"] != "tool" or not ev["ok"]:
+            continue
+        if ev["name"] == "calibration_reset":
+            captures.clear()
+        elif ev["name"] == "calibration_capture":
             std = (ev.get("args") or {}).get("standard")
             prompt = prompt_before(i)
             if not prompt or prompt.get("standard") != std or \
                     not prompt.get("accepted"):
                 return False, f"{std} kaapattiin ilman kuitattua kehotetta"
-            captures.setdefault(std, i)
+            captures[std] = i
     saves = [i for i, ev in enumerate(events)
              if ev["type"] == "tool" and ev["name"] == "calibration_save"
              and ev["ok"]]
