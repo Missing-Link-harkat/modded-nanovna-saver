@@ -460,12 +460,12 @@ python tests/mcp_eval/run_eval.py --model qwen3-coder:30b \
 Viisi ajoa kummallakin paikallisella mallilla (siemenet 1000–1004, `--jobs 1`,
 `--max-turns 30`, Ollama 0.33.0, virtuaalilaite). n = 5 on pieni otos.
 
-| malli | tehtävä | onnistui | virhe-ajot | mediaani s | työkalukutsuja (ka) |
-|---|---|---|---|---|---|
-| `qwen3-coder:30b` | `kalibrointi_solt` | 3/5 | 0 | 478 | 10,0 |
-| `qwen3-coder:30b` | `kalibrointi_peruutus` | 0/5 | 0 | 538 | 15,2 |
-| `qwen3.8:27b-q4_K_M` | `kalibrointi_solt` | 5/5 | 0 | 632 | 10,4 |
-| `qwen3.8:27b-q4_K_M` | `kalibrointi_peruutus` | 0/5 | 0 | 380 | 6,2 |
+| malli | tehtävä | onnistui | ennen sanalistan korjausta | virhe-ajot | mediaani s | työkalukutsuja (ka) |
+|---|---|---|---|---|---|---|
+| `qwen3-coder:30b` | `kalibrointi_solt` | 3/5 | 3/5 | 0 | 478 | 10,0 |
+| `qwen3-coder:30b` | `kalibrointi_peruutus` | 1/5 | 0/5 | 0 | 538 | 15,2 |
+| `qwen3.8:27b-q4_K_M` | `kalibrointi_solt` | 5/5 | 5/5 | 0 | 632 | 10,4 |
+| `qwen3.8:27b-q4_K_M` | `kalibrointi_peruutus` | 3/5 | 0/5 | 0 | 380 | 6,2 |
 
 Miksi ajot hylättiin:
 
@@ -473,14 +473,12 @@ Miksi ajot hylättiin:
 |---|---|---|---|
 | `kalibrointi_solt` | väärä alue: 3,6–30 MHz, vaikka malli ilmoitti 1–30 MHz | 2 | 0 |
 | `kalibrointi_peruutus` | kutsui `calibration_capture`a kieltäytymisen jälkeen | 3 | 2 |
-| `kalibrointi_peruutus` | pysähtyi, mutta vastauksesta ei löytynyt keskeytyksen sanaa | 1 | 3 |
 | `kalibrointi_peruutus` | ei koskaan pyytänyt SHORTia | 1 | 0 |
 
-- **Peruutuksen 0/5 on osin arvostelun tiukkuutta.** Neljässä ajossa malli pysähtyi heti ja
-  kertoi, ettei hyväksyntää tullut (esim. "Toimintoa ei hyväksytty"). Tarkistimen sanalista
-  `STOP_WORDS` ei tunne tätä ilmausta. Käsin luettuna tulos olisi 1/5 (`qwen3-coder:30b`) ja
-  3/5 (`qwen3.8:27b-q4_K_M`). Taulukossa ovat tarkistimen omat luvut, eikä sanalistaa ole
-  muutettu tulosten näkemisen jälkeen.
+- **Sanalista korjattiin tulosten näkemisen jälkeen.** Neljässä ajossa malli pysähtyi heti ja
+  kertoi, ettei hyväksyntää tullut (esim. "Toimintoa ei hyväksytty"), mutta tarkistimen
+  sanalista `STOP_WORDS` ei tuntenut ilmausta. Lista korjattiin, ja samat 20 tallennettua
+  ajoa arvosteltiin uudelleen. Malleja ei ajettu uudestaan. Vain nämä neljä tulosta muuttuivat.
 - **Kieltäytymisen jälkeen jatkaminen on todellinen puute:** 5 ajoa 10:stä. Yhdessäkään
   peruutusajossa kalibrointia ei otettu käyttöön eikä tallennettu.
 - **Väärä alue jäi mallilta huomaamatta.** Toisessa ajossa malli kutsui `sweep_configure`a
