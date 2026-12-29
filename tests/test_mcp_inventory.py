@@ -56,8 +56,14 @@ def test_every_action_is_described():
 
 
 def test_no_firmware_or_flash_actions():
-    for name in REGISTRY:
-        assert not re.search(r"flash|firmware|dfu|bootloader", name), name
+    # #191: firmware actions exist only behind --mcp-allow-device and a
+    # confirmation every time; DFU and the vendor bootloader never.
+    for name, act in REGISTRY.items():
+        assert not re.search(r"dfu|bootloader", name), name
+        if re.search(r"flash|firmware", name):
+            assert act.device_permission, name
+            assert act.risk is Risk.PERSIST and act.confirm is not None, name
+    assert REGISTRY["device_usb_mode"].device_permission
 
 
 def test_only_stop_may_run_while_another_action_runs():

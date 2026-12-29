@@ -288,6 +288,12 @@ class VirtualVNA(VNA):
             yield f"{self._start} {self._stop} 101"
         elif words and words[0] == "bogus":
             yield "?unknown command: bogus"
+        elif command.startswith("usb mode storage"):
+            # Like the real device: two reply lines, then USB re-connects
+            # without the COM port before the prompt comes.
+            yield "usb: mode set to storage, temporary: not saved"
+            yield "usb: in ~0.1 s USB re-connects without the COM port"
+            raise OSError("device disconnected")
         else:
             yield f"ok: {command}"
 

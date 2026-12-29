@@ -240,6 +240,11 @@ class SaverMCP:
                 " Also needs the separate UI-control permission the user "
                 "grants for this device connection."
             )
+        if act.device_permission:
+            risk_text += (
+                " Device maintenance: refused unless Saver was started with "
+                "--mcp-allow-device (test machine only)."
+            )
         self.server.add_tool(
             tool,
             name=act.name,
@@ -319,6 +324,14 @@ class SaverMCP:
         meta.arg_model = Strict
         parameters["additionalProperties"] = False
 
+    def _confirm_text(self, act: Action, kwargs: dict[str, Any]) -> str:
+        """The question for the human; raises ActionError instead when the
+        call would be refused anyway."""
+        assert act.confirm is not None
+        if act.precheck is not None:
+            act.precheck(self.api, **kwargs)
+        return act.confirm(**kwargs)
+
     def _resolver(self, act: Action) -> Any:
         """Resolver asking the client to confirm `act` (mcp >= 2)."""
         params = [
@@ -329,7 +342,16 @@ class SaverMCP:
 
         def resolve(ctx: Context, **kwargs: Any) -> Any:
             if _client_supports_elicitation(ctx):
-                return Elicit(act.confirm(**kwargs), Confirm)
+                try:
+                    message = self._confirm_text(act, kwargs)
+                except ActionError as exc:
+                    # Refused before asking. This runs before run_action, so
+                    # log it here; only a ToolError's text reaches the model.
+                    self.control.record(LogEntry(
+                        time.time(), act.name, act.risk.value, kwargs,
+                        "error", str(exc)[:300], 0))
+                    raise ToolError(str(exc)) from exc
+                return Elicit(message, Confirm)
             return _ASK_IN_GUI
 
         resolve.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
@@ -420,6 +442,14 @@ class SaverMCP:
                 "voimassa vain nykyiselle laiteyhteydelle ja raukeaa "
                 "yhteyden katketessa tai STOPilla."
             )
+        if act.device_permission and not self.control.device_allowed:
+            log("denied", "laitehuolto ei ole sallittu")
+            raise Refused(
+                "Laitehuolto (flashaus, reset loaderiin, USB-tilan vaihto) ei "
+                "ole sallittu. Lupa annetaan vain testikoneella "
+                "käynnistysvalitsimella --mcp-allow-device (yhdessä "
+                "--headless-valitsimen kanssa). Toimintoa ei tehty."
+            )
         if self._act_lock is None:
             self._act_lock = asyncio.Lock()
         lock = self._act_lock if act.risk is not Risk.READ and act.name not in INTERRUPTS else None
@@ -441,7 +471,7 @@ class SaverMCP:
                         "ikkunatilan tai kuittauksia tukevan asiakkaan."
                     )
                 if not await self.confirm(
-                    ctx, act.confirm(**kwargs), confirmation
+                    ctx, self._confirm_text(act, kwargs), confirmation
                 ):
                     log("denied", "käyttäjä ei hyväksynyt toimintoa")
                     raise Refused("Käyttäjä ei hyväksynyt toimintoa.")
@@ -460,7 +490,7 @@ class SaverMCP:
                 ) from None
             if (not self.control.allowed and act.risk is not Risk.READ) or (
                 act.ui_permission and not self.control.input_allowed
-            ):
+            ) or (act.device_permission and not self.control.device_allowed):
                 log("stopped", "käyttäjä painoi STOP tai laiteyhteys vaihtui")
                 raise Refused("Käyttäjä painoi STOP. AI-ohjaus on pois.")
         except (ActionError, ValueError) as exc:
