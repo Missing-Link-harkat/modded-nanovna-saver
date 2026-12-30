@@ -515,6 +515,83 @@ def test_device_menus_by_id(saver):
     assert log[before:] == ["menu press restart confirm"]
 
 
+def test_paint_on_the_device(saver):
+    _, window, _ = saver
+    ctl = window.mcp.control
+    ctl.allow(True)
+    call(saver, "device_connect", {"port": "virtual"})
+    screen = window.vna.serial.screen
+
+    def paint(tool, **args):
+        res = call(saver, tool, args)
+        assert not is_error(res), res.content[0].text
+        return text(res)
+
+    def shot():
+        res = call(saver, "paint_screenshot")
+        assert not is_error(res), res.content[0].text
+        img = next(c for c in res.content if c.type == "image")
+        return QImage.fromData(base64.b64decode(img.data))
+
+    # drawn first, shown then, and later strokes go there at once
+    assert paint("paint_rect", x=0, y=0, width=480, height=320,
+                 colour="#102040") == {"on_device": False, "why": ""}
+    assert not screen.on and shot().pixelColor(5, 5).name() == "#102040"
+    assert paint("paint_show")["on_device"] and screen.on
+    paint("paint_line", x1=0, y1=319, x2=479, y2=319, colour="#FC0000")
+    size = paint("paint_text", x=100, y=100, text="VNA 6 GHz", size=40)
+    assert size["on_device"] and size["width"] > size["height"] > 10
+    paint("paint_fill", x=300, y=10, colour="#00FC00")
+    assert tuple(screen.px[319, 240]) == (0xFC, 0, 0)
+    assert tuple(screen.px[10, 10]) == (0, 0xFC, 0)
+    assert (screen.px[100:150, 100:300].min(axis=2) > 200).any()  # the text
+    seen = shot()
+    assert seen.pixelColor(10, 10).name() == "#00fc00"
+    window.mcp.service.api._paint_tick()
+    assert screen.on
+
+    folder = window.mcp.service.api.workspace
+    folder.mkdir(parents=True, exist_ok=True)
+    picture = QImage(20, 10, QImage.Format.Format_RGB32)
+    picture.fill(0xFFFC00FC)
+    assert picture.save(str(folder / "logo.png"))
+    out = paint("paint_image", path="logo.png", x=40, y=50, width=60)
+    assert (out["width"], out["height"]) == (60, 30)
+    assert tuple(screen.px[65, 70]) == (0xFC, 0, 0xFC)
+    assert tuple(screen.px[81, 70]) == (0, 0xFC, 0)
+    for tool, args in (
+        ("paint_image", {"path": "../logo.png"}),
+        ("paint_image", {"path": "no.png"}),
+        ("paint_line", {"x1": 0, "y1": 0, "x2": 5, "y2": 5, "size": 99}),
+        ("paint_rect", {"x": 0, "y": 0, "width": 5, "height": 5,
+                        "colour": "red"}),
+        ("paint_text", {"x": 0, "y": 0, "text": "two\nlines"}),
+    ):
+        assert is_error(call(saver, tool, args)), tool
+    assert screen.on
+
+    # a press on the device ends it; the canvas is kept
+    screen.end("preview: off (a press on the device)")
+    out = paint("paint_line", x1=0, y1=0, x2=9, y2=0, colour="#FFFFFF")
+    assert not out["on_device"] and "press" in out["why"]
+    assert is_error(call(saver, "paint_fill",
+                         {"x": 480, "y": 0, "colour": "#000000"}))
+    assert paint("paint_show")["on_device"]
+    assert tuple(screen.px[0, 5]) == (0xFC, 0xFC, 0xFC)
+    assert paint("paint_show", on=False) == {"on_device": False, "why": ""}
+    assert not screen.on
+
+    # anything else that takes the port, and STOP, end it too
+    assert paint("paint_show")["on_device"]
+    with window.vna.serial.lock:
+        assert not screen.on
+    assert paint("paint_show")["on_device"]
+    ctl.stop()
+    window.mcp.service.api._paint_tick()
+    assert not screen.on
+    assert is_error(call(saver, "paint_show"))
+
+
 def test_data_at_parameter(saver):
     _, window, _ = saver
     window.mcp.control.allow(True)
