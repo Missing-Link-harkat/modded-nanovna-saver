@@ -72,6 +72,7 @@ _STANDARD_TEXT = {
 class PngImage:
     data: bytes
     description: str = ""
+    note: str = ""  # sent to the model as text after the picture
 
 
 class ActionError(RuntimeError):
@@ -1041,20 +1042,20 @@ class SaverAPI:
     def paint_screenshot(self) -> PngImage:
         """The canvas of the paint_* tools as PNG. While it is shown on the
         device, the picture is read back from the device's screen instead,
-        and the description tells how many pixels differ from the canvas.
+        and the text after it tells how many pixels differ from the canvas.
         (device_screenshot would end the drawing.)"""
-        link, px, text = self.paint_link, self.canvas.px, "canvas"
+        link, px, note = self.paint_link, self.canvas.px, "canvas"
         if link is not None and link.on:
             try:
                 px = link.check()
             except (device_paint.PaintError, OSError) as exc:
                 raise ActionError(str(exc)) from exc
             wrong = device_paint.differences(self.canvas.px, px)
-            text = f"device screen, {wrong} pixels differ from the canvas"
+            note = f"device screen, {wrong} pixels differ from the canvas"
         img = QtGui.QImage(
             px.tobytes(), device_paint.W, device_paint.H,
             3 * device_paint.W, QtGui.QImage.Format.Format_RGB888)
-        return PngImage(_pixmap_png(img), text)
+        return PngImage(_pixmap_png(img), "canvas", note)
 
     # --- sweep -----------------------------------------------------------
 

@@ -50,7 +50,7 @@ class PaintError(ValueError):
 
 
 def colour(text: str) -> tuple[int, int, int]:
-    """The colour "#RRGGBB" as the panel shows it (the top 6 bits of each)."""
+    """The colour "#RRGGBB" as the panel shows it (top 6 bits of each)."""
     m = _COLOUR.fullmatch(text.strip())
     if not m:
         raise PaintError(f"Väri '{text}' ei ole muotoa #RRGGBB.")

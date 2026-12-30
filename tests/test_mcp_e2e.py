@@ -530,7 +530,9 @@ def test_paint_on_the_device(saver):
     def shot():
         res = call(saver, "paint_screenshot")
         assert not is_error(res), res.content[0].text
-        img = next(c for c in res.content if c.type == "image")
+        img, note = res.content
+        assert note.text.startswith("device screen, 0 pixels"
+                                    if screen.on else "canvas")
         return QImage.fromData(base64.b64decode(img.data))
 
     # drawn first, shown then, and later strokes go there at once

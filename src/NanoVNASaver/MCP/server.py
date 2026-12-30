@@ -472,7 +472,8 @@ class SaverMCP:
                 lock.release()
         log("ok")
         if isinstance(result, PngImage):
-            return Image(data=result.data, format="png")
+            image = Image(data=result.data, format="png")
+            return [image, result.note] if result.note else image
         return result
 
     # --- resources -------------------------------------------------------
