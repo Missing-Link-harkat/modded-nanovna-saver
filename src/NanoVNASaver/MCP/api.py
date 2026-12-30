@@ -614,14 +614,26 @@ class SaverAPI:
         a setting (language, theme, averages). Returns the state after it
         as menu_state does: with view screen, text or number something is
         waiting on the device (device_screenshot shows it, device_input
-        answers it). Buttons with needs_confirmation are refused here: use
+        answers it). A button that measures can keep the device busy for up to
+        20 s: then the answer is {pressed, view: null, note}, and menu_state
+        works a little later. Buttons with needs_confirmation are refused here: use
         menu_press_confirm. Needs AI control and the separate UI-control
         permission, as device_input does."""
         try:
             device_menu.check(self._exec(device_menu.command("press", button_id)))
-            return self._menu_state()
         except device_menu.MenuError as exc:
             raise ActionError(str(exc)) from exc
+        try:
+            return self._menu_state()
+        except (device_menu.MenuError, ActionError) as exc:
+            # not an error of the press: the model must not press again
+            return {
+                "pressed": button_id,
+                "view": None,
+                "note": "Painike painettiin, mutta laite ei vielä kerro "
+                f"tilaansa ({exc}). Älä paina uudelleen: kysy menu_state "
+                "hetken päästä.",
+            }
 
     @action(
         "menu_press_confirm",
