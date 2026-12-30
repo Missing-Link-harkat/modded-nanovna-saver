@@ -19,11 +19,12 @@
 """Drawing on the device's screen (MCP/device_paint.py) against a simulated
 device, without Qt."""
 
-from threading import RLock
+import threading
 
 import numpy as np
 import pytest
 
+from NanoVNASaver.Hardware.Serial import PortLock
 from NanoVNASaver.Hardware.virtual_screen import VirtualScreen
 from NanoVNASaver.MCP import device_paint as dp
 
@@ -33,7 +34,7 @@ RED = (0xFC, 0, 0)
 class Port(VirtualScreen):
     def __init__(self):
         super().__init__()
-        self.lock = RLock()
+        self.lock = PortLock()
 
 
 def test_colour():
@@ -94,7 +95,6 @@ def test_fill_a_labyrinth():
 
 def test_shown_and_changed():
     port, canvas = Port(), dp.Canvas()
-    real = port.lock
     rng = np.random.default_rng(1)
     canvas.px[:] = rng.integers(0, 64, canvas.px.shape, np.uint8) << 2
     link = dp.PaintLink(port)
@@ -111,7 +111,7 @@ def test_shown_and_changed():
         link.keep()
     assert link.on and port.in_waiting <= 1
     link.stop()
-    assert not port.on and not link.on and port.lock is real
+    assert not port.on and not link.on and port.lock.guest is None
     assert port.lines == [b"preview on"]
     link.stop()  # twice is fine
     with pytest.raises(dp.PaintError):
@@ -128,26 +128,76 @@ def test_small_change_is_small():
 
 def test_anyone_else_ends_it():
     port = Port()
-    real = port.lock
     link = dp.PaintLink(port)
     link.start()
-    held = port.lock
     with port.lock:  # as VNA.exec_command does
         assert not port.on and not link.on and "muuhun" in link.why
         port.read(9999)
         port.write(b"version\r")
         assert port.read(99).startswith(b"version")
-    assert port.lock is real
-    with held:  # taken before the end
-        pass
-    assert real.acquire(blocking=False)
-    real.release()
+    assert port.lock.guest is None
+
+
+def test_a_thread_that_waited_during_the_start():
+    port = Port()
+    link = dp.PaintLink(port)
+    seen = []
+
+    def other():
+        with port.lock:
+            seen.append(port.on)
+
+    with port.lock.raw:
+        thread = threading.Thread(target=other)
+        thread.start()
+        link.start()
+        link.show(dp.Canvas().px)
+    thread.join(5)
+    assert seen == [False] and not link.on
+
+
+def test_a_press_and_then_a_command():
+    """The device has ended it, and nobody has read that yet: nothing of the
+    drawing may come to the command line in front of the command."""
+    port = Port()
+    link = dp.PaintLink(port)
+    link.start()
+    link.show(dp.Canvas().px)
+    port.end("preview: off (a press on the device)")
+    with port.lock:
+        port.write(b"version\r")
+    assert port.lines == [b"preview on", b"", b"version"]
+    assert "a press on the device" in link.why
+
+
+def test_check_right_after_keep():
+    """The "+" of the keep-alive comes late, not in front of the picture."""
+
+    class Late(Port):
+        hold = 0
+
+        @property
+        def in_waiting(self):
+            if self.hold:
+                self.hold -= 1
+                return 0
+            return super().in_waiting
+
+        def read(self, size=1):
+            return super().read(size) if self.in_waiting else b""
+
+    port, canvas = Late(), dp.Canvas()
+    link = dp.PaintLink(port)
+    link.start()
+    link.show(canvas.px)
+    port.hold = 3
+    link.keep()
+    assert dp.differences(canvas.px, link.check()) == 0 and link.on
 
 
 @pytest.mark.parametrize("act", ["show", "keep", "check"])
 def test_a_press_on_the_device(act):
     port, canvas = Port(), dp.Canvas()
-    real = port.lock
     link = dp.PaintLink(port)
     link.start()
     link.show(canvas.px)
@@ -158,7 +208,7 @@ def test_a_press_on_the_device(act):
         with pytest.raises(dp.PaintError, match="a press on the device"):
             link.show(canvas.px) if act == "show" else link.check()
     assert not link.on and "a press on the device" in link.why
-    assert port.lock is real and not port.in_waiting
+    assert port.lock.guest is None and not port.in_waiting
 
 
 def test_refused_and_dead():

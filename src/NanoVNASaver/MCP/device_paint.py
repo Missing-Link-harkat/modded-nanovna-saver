@@ -23,9 +23,10 @@ the device with the firmware's `preview on`: the port then carries only
 packets, each answered with one "+", at most WINDOW bytes on the way. The
 device draws its own view again after OFF, a press, or 5 s without data.
 
-While the picture is shown nothing else may use the port. So the lock of the
-port is replaced with one that ends the drawing first: a sweep, a command or
-a disconnect, from Saver or from another tool, just works. No Qt here.
+While the picture is shown nothing else may use the port. So the drawing is
+the guest of the port's lock (Hardware/Serial.py, PortLock): a sweep, a
+command or a disconnect, from Saver or from another tool, ends it first and
+just works. No Qt here.
 """
 
 import re
@@ -162,35 +163,13 @@ def differences(px: np.ndarray, screen: np.ndarray) -> int:
     return int(np.count_nonzero(np.any((px ^ screen) & mask, axis=2)))
 
 
-class _EndsDrawing:
-    """The port's lock while a picture is shown."""
-
-    def __init__(self, link: "PaintLink") -> None:
-        self.link = link
-
-    def acquire(self, *args, **kwargs) -> bool:
-        if not self.link.lock.acquire(*args, **kwargs):
-            return False
-        self.link.stop("Laitetta käytettiin muuhun.")
-        return True
-
-    def release(self) -> None:
-        self.link.lock.release()
-
-    def __enter__(self) -> bool:
-        return self.acquire()
-
-    def __exit__(self, *_exc) -> None:
-        self.release()
-
-
 class PaintLink:
     """iface: the port (Hardware.Serial.Interface). `on` turns False when the
     device or anyone else ends the drawing; `why` tells the reason."""
 
     def __init__(self, iface) -> None:
         self.iface = iface
-        self.lock = iface.lock
+        self.lock = iface.lock.raw
         self.on = False
         self.why = ""
         self._shown: np.ndarray | None = None
@@ -209,7 +188,7 @@ class PaintLink:
             self._shown = None
             self._sent.clear()
             self.on, self.why = True, ""
-            self.iface.lock = _EndsDrawing(self)
+            self.iface.lock.guest = self._leave
 
     def show(self, px: np.ndarray) -> None:
         with self.lock:
@@ -222,6 +201,7 @@ class PaintLink:
         """The screen read back from the panel's memory, (H, W, 3)."""
         with self.lock:
             self._need_on()
+            self._wait(0)  # the "+" of the last END is not the picture
             self._send([CHECK])
             need, data = 2 + 2 * W * H, b""
             end = time.monotonic() + 10
@@ -258,12 +238,16 @@ class PaintLink:
             if not self.on:
                 return
             try:
+                self._acks()  # the device may have ended it already
                 self._wait(0)
                 self.iface.write(OFF)
                 self._until_prompt(2.0)
             except (PaintError, OSError) as exc:
                 why = why or str(exc)
             self._over(why)
+
+    def _leave(self) -> None:
+        self.stop("Laitetta käytettiin muuhun.")
 
     # --- the port, the lock held ------------------------------------------
 
@@ -274,7 +258,7 @@ class PaintLink:
     def _over(self, why: str) -> None:
         if self.on:
             self.on, self.why = False, why
-            self.iface.lock = self.lock
+            self.iface.lock.guest = None
 
     @staticmethod
     def _text(data: bytes) -> str:
