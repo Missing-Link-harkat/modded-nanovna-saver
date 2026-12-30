@@ -16,7 +16,7 @@
 #
 #  You should have received a copy of the GNU General Public License
 #  along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""The device's own menus by their fixed ids (menu_* tools, litevna-openvna#128).
+"""The device's own menus by fixed ids (menu_* tools, litevna-openvna#128).
 
 The firmware answers `menu tree` and `menu state` in plain lines; this module
 reads them and builds the `menu open|close|press` commands. No Qt, so that it
@@ -92,7 +92,7 @@ def parse_tree(lines: list[str]) -> list[dict]:
 
 
 def parse_state(lines: list[str]) -> dict:
-    """{view, menu, button, from_pc}; menu and button are None outside a menu."""
+    """{view, menu, button, from_pc}; the middle two None outside a menu."""
     for row in check(lines):
         if row.startswith("view="):
             got = dict(w.split("=", 1) for w in row.split() if "=" in w)
