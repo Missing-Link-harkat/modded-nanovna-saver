@@ -52,7 +52,11 @@ class PortLock:
         if not self.raw.acquire(blocking, timeout):
             return False
         if self.guest is not None:
-            self.guest()
+            try:
+                self.guest()
+            except BaseException:
+                self.raw.release()  # __exit__ does not run
+                raise
         return True
 
     def release(self) -> None:

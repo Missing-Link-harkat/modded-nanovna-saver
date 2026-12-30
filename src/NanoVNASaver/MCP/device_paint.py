@@ -204,10 +204,16 @@ class PaintLink:
             self._wait(0)  # the "+" of the last END is not the picture
             self._send([CHECK])
             need, data = 2 + 2 * W * H, b""
-            end = time.monotonic() + 10
-            while len(data) < need and time.monotonic() < end:
-                data += self.iface.read(need - len(data))
+            quiet = time.monotonic() + 1
+            while len(data) < need and time.monotonic() < quiet:
+                more = self.iface.read(need - len(data))
+                data += more
+                if more:
+                    quiet = time.monotonic() + 1
                 if data and not data.startswith(b"\r\n"[: len(data)]):
+                    self._ended(data)
+                # a press at the same moment: its text begins with CR LF too
+                if len(data) < 200 and data.endswith(PROMPT):
                     self._ended(data)
             if len(data) < need:
                 self.stop("Laite ei lähettänyt kuvaansa.")

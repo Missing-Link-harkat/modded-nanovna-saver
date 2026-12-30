@@ -20,6 +20,7 @@
 device, without Qt."""
 
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -209,6 +210,40 @@ def test_a_press_on_the_device(act):
             link.show(canvas.px) if act == "show" else link.check()
     assert not link.on and "a press on the device" in link.why
     assert port.lock.guest is None and not port.in_waiting
+
+
+def test_a_press_as_check_leaves():
+    class Pressed(Port):
+        def write(self, data):
+            if data == dp.CHECK:
+                self.end("preview: off (a press on the device)")
+                return len(data)
+            return super().write(data)
+
+    port = Pressed()
+    link = dp.PaintLink(port)
+    link.start()
+    started = time.monotonic()
+    with pytest.raises(dp.PaintError, match="a press on the device"):
+        link.check()
+    assert time.monotonic() - started < 2 and port.lock.guest is None
+
+
+def test_a_guest_that_fails_leaves_the_lock_free():
+    lock = PortLock()
+
+    def fail():
+        raise TypeError("x")
+
+    lock.guest = fail
+    with pytest.raises(TypeError):
+        lock.acquire()
+    got = []
+    thread = threading.Thread(
+        target=lambda: got.append(lock.raw.acquire(blocking=False)))
+    thread.start()
+    thread.join(5)
+    assert got == [True]
 
 
 def test_refused_and_dead():
