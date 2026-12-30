@@ -44,6 +44,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from ..Touchstone import Touchstone
 from ..utils.version import Version
 from .Serial import Interface
+from .virtual_screen import VirtualScreen
 from .VNA import VNA
 
 logger = logging.getLogger(__name__)
@@ -169,7 +170,23 @@ def make_interface() -> "VirtualInterface":
 
 
 class VirtualInterface(Interface):
-    """Interface that never touches a real serial port."""
+    """Interface that never touches a real serial port. Only `preview on`
+    (pictures to the device's screen) goes through read and write; all other
+    commands are answered by VirtualVNA itself."""
+
+    def __init__(self, *args, **kwargs):
+        self.screen = VirtualScreen()
+        super().__init__(*args, **kwargs)
+
+    @property
+    def in_waiting(self) -> int:
+        return self.screen.in_waiting
+
+    def read(self, size: int = 1) -> bytes:
+        return self.screen.read(size)
+
+    def write(self, data: bytes) -> int:
+        return self.screen.write(data)
 
     def open(self) -> None:
         self.is_open = True

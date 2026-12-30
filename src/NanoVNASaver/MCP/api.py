@@ -32,19 +32,21 @@ import cmath
 import logging
 import math
 import time
+from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from PySide6 import QtCore, QtWidgets
+import numpy as np
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..Formatting import format_frequency
 from ..RFTools import Datapoint
 from ..Settings.Sweep import SweepMode
 from ..Touchstone import Touchstone
 from .bridge import Pending
-from . import device_menu, shell_allowlist
+from . import device_menu, device_paint, shell_allowlist
 from .device_watch import MAX_WAIT_S, DeviceWatch
 from .registry import Risk, action
 
@@ -70,6 +72,7 @@ _STANDARD_TEXT = {
 class PngImage:
     data: bytes
     description: str = ""
+    note: str = ""  # sent to the model as text after the picture
 
 
 class ActionError(RuntimeError):
@@ -270,6 +273,11 @@ class SaverAPI:
         app.showError = show_error  # type: ignore[method-assign]
         # follows the device across resets and mode changes (#190)
         self.watch = DeviceWatch(app)
+        self.canvas = device_paint.Canvas()
+        self.paint_link: device_paint.PaintLink | None = None
+        self.paint_timer = QtCore.QTimer(app)
+        self.paint_timer.setInterval(1500)  # the device waits 5 s
+        self.paint_timer.timeout.connect(self._paint_tick)
 
     # --- helpers ---------------------------------------------------------
 
@@ -830,6 +838,236 @@ class SaverAPI:
             raise ActionError("Laite ei tue kuvakaappausta")
         pixmap = self.app.vna.getScreenshot()
         return PngImage(_pixmap_png(pixmap), "device screen")
+
+    # --- drawing on the device's screen (litevna-openvna#127) --------------
+
+    def _paint(self, draw: Callable[[], None] | None = None) -> dict:
+        """Draws on the canvas, and on the device if the picture is shown."""
+        link = self.paint_link
+        if draw is not None:
+            try:
+                draw()
+            except device_paint.PaintError as exc:
+                raise ActionError(str(exc)) from exc
+        if link is not None and link.on:
+            try:
+                link.show(self.canvas.px)
+            except device_paint.PaintError:
+                pass  # the device has ended it: link.why, in the answer
+            except OSError as exc:
+                link.stop(f"Laite ei vastaa: {exc}")
+        on = link is not None and link.on
+        return {"on_device": on, "why": "" if on or link is None else link.why}
+
+    def _paint_tick(self) -> None:
+        link = self.paint_link
+        if link is not None and link.on:
+            mcp = getattr(self.app, "mcp", None)
+            if mcp is not None and not mcp.control.allowed:
+                link.stop("AI-ohjaus on pois.")
+            else:
+                link.keep()
+        if link is None or not link.on:
+            self.paint_timer.stop()
+
+    @action(
+        "paint_show",
+        risk=Risk.ACT,
+        category="paint",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def paint_show(self, on: bool = True) -> dict:
+        """Show the canvas of the paint_* tools on the connected device's
+        whole screen, and draw every later change there too. The canvas is
+        480 x 320, black at first, and is kept when it is not shown: draw
+        first and show it then, or the other way round. on=false gives the
+        device its own view back; so do a press on the device, a sweep and
+        every other command to the device. Nothing is stored on the device.
+        Returns {on_device, why}; why tells what ended it. Needs the
+        Missing Link firmware and no running sweep."""
+        link = self.paint_link
+        if not on:
+            if link is not None:
+                link.stop()
+            return self._paint()
+        if link is None or not link.on:
+            self._require_device()
+            self._require_idle()
+            if not self._our_firmware():
+                raise ActionError(
+                    "Piirto laitteelle toimii vain Missing Linkin "
+                    "laiteohjelmistolla."
+                )
+            link = device_paint.PaintLink(self.app.vna.serial)
+            try:
+                link.start()
+            except device_paint.PaintError as exc:
+                raise ActionError(str(exc)) from exc
+            except OSError as exc:
+                raise ActionError(f"Laite ei vastaa: {exc}") from exc
+            self.paint_link = link
+            self.paint_timer.start()
+        return self._paint()
+
+    @action(
+        "paint_line",
+        risk=Risk.ACT,
+        category="paint",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def paint_line(  # pylint: disable=too-many-arguments
+        self, x1: int, y1: int, x2: int, y2: int,
+        colour: str = "#FFFFFF", size: int = 1,
+    ) -> dict:
+        """Draw a line on the 480 x 320 canvas from x1, y1 to x2, y2 (both
+        ends included; 0, 0 is the top left corner). size: 1-16 pixels.
+        colour: "#RRGGBB"; the panel shows the top 6 bits of each. Returns
+        {on_device, why} as paint_show does."""
+        return self._paint(lambda: self.canvas.line(
+            x1, y1, x2, y2, device_paint.colour(colour), size))
+
+    @action(
+        "paint_rect",
+        risk=Risk.ACT,
+        category="paint",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def paint_rect(  # pylint: disable=too-many-arguments
+        self, x: int, y: int, width: int, height: int,
+        colour: str = "#FFFFFF", line: int = 0,
+    ) -> dict:
+        """Draw a rectangle on the canvas with its top left corner at x, y.
+        line 0 fills it; 1 or more draws only its edges, that many pixels
+        wide. 0, 0, 480, 320 clears the whole canvas to the colour. Returns
+        {on_device, why} as paint_show does."""
+        return self._paint(lambda: self.canvas.rect(
+            x, y, width, height, device_paint.colour(colour), max(line, 0)))
+
+    @action(
+        "paint_fill",
+        risk=Risk.ACT,
+        category="paint",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def paint_fill(self, x: int, y: int, colour: str) -> dict:
+        """Fill the area of one colour around the point x, y of the canvas
+        with the colour ("#RRGGBB"), as a paint program does. Returns
+        {on_device, why} as paint_show does."""
+        return self._paint(
+            lambda: self.canvas.fill(x, y, device_paint.colour(colour)))
+
+    @action(
+        "paint_text",
+        risk=Risk.ACT,
+        category="paint",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def paint_text(  # pylint: disable=too-many-arguments
+        self, x: int, y: int, text: str, colour: str = "#FFFFFF",
+        size: int = 16, bold: bool = False,
+    ) -> dict:
+        """Write one line of text on the canvas, its top left corner at x, y.
+        size: the height of a line, 8-160 pixels. The font is the
+        computer's, not the device's own: the width of a text on the real
+        user interface is different. Returns {on_device, why, width,
+        height}, the size of the text in pixels."""
+        if not text.strip() or len(text) > 200 or not text.isprintable():
+            raise ActionError("Teksti: yksi rivi, 1-200 merkkiä.")
+        if not 8 <= size <= 160:
+            raise ActionError("Tekstin koko on 8-160.")
+        font = QtGui.QFont("Sans Serif")
+        font.setPixelSize(max(6, round(size * 0.8)))
+        font.setBold(bold)
+        fm = QtGui.QFontMetrics(font)
+        width, height = max(1, fm.horizontalAdvance(text)), max(1, fm.height())
+        img = QtGui.QImage(min(width, 4096), height,
+                           QtGui.QImage.Format.Format_RGBA8888)
+        img.fill(0)
+        painter = QtGui.QPainter(img)
+        painter.setFont(font)
+        painter.setPen(QtGui.QColor("white"))
+        painter.drawText(0, fm.ascent(), text)
+        painter.end()
+
+        def draw() -> None:
+            alpha = _rgba(img)[..., 3]
+            rgb = np.empty((*alpha.shape, 3), np.uint8)
+            rgb[:] = device_paint.colour(colour)
+            self.canvas.blend(x, y, rgb, alpha)
+
+        return {**self._paint(draw), "width": width, "height": height}
+
+    @action(
+        "paint_image",
+        risk=Risk.ACT,
+        category="paint",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def paint_image(  # pylint: disable=too-many-arguments
+        self, path: str, x: int = 0, y: int = 0,
+        width: int = 0, height: int = 0,
+    ) -> dict:
+        """Draw a picture file (.png, .bmp, .jpg) of the workspace on the
+        canvas, its top left corner at x, y. width and height: the size on
+        the canvas; one of them 0 keeps the proportions, both 0 the
+        picture's own size. Transparent parts are not drawn. Returns
+        {on_device, why, width, height}."""
+        file = self._path(path, (".png", ".bmp", ".jpg", ".jpeg"))
+        reader = QtGui.QImageReader(str(file))
+        own = reader.size()
+        if not own.isValid() or own.width() * own.height() > 50_000_000:
+            raise ActionError(f"Kuvaa {file.name} ei voi avata.")
+        w, h = width, height
+        if w <= 0 and h <= 0:
+            w, h = own.width(), own.height()
+        elif w <= 0:
+            w = max(1, round(own.width() * h / own.height()))
+        elif h <= 0:
+            h = max(1, round(own.height() * w / own.width()))
+        if max(w, h) > 4096:
+            raise ActionError("Kuva on liian suuri: anna width tai height.")
+        img = reader.read()
+        if img.isNull():
+            raise ActionError(f"Kuvaa {file.name} ei voi avata.")
+        if (w, h) != (img.width(), img.height()):
+            img = img.scaled(
+                w, h, QtCore.Qt.AspectRatioMode.IgnoreAspectRatio,
+                QtCore.Qt.TransformationMode.SmoothTransformation)
+        px = _rgba(img)
+        out = self._paint(
+            lambda: self.canvas.blend(x, y, px[..., :3], px[..., 3]))
+        return {**out, "width": w, "height": h}
+
+    @action(
+        "paint_screenshot",
+        risk=Risk.READ,
+        category="paint",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def paint_screenshot(self) -> PngImage:
+        """The canvas of the paint_* tools as PNG. While it is shown on the
+        device, the picture is read back from the device's screen instead,
+        and the text after it tells how many pixels differ from the canvas.
+        (device_screenshot would end the drawing.)"""
+        link, px, note = self.paint_link, self.canvas.px, "canvas"
+        if link is not None and link.on:
+            try:
+                px = link.check()
+            except (device_paint.PaintError, OSError) as exc:
+                raise ActionError(str(exc)) from exc
+            wrong = device_paint.differences(self.canvas.px, px)
+            note = f"device screen, {wrong} pixels differ from the canvas"
+        img = QtGui.QImage(
+            px.tobytes(), device_paint.W, device_paint.H,
+            3 * device_paint.W, QtGui.QImage.Format.Format_RGB888)
+        return PngImage(_pixmap_png(img), "canvas", note)
 
     # --- sweep -----------------------------------------------------------
 
@@ -1535,6 +1773,15 @@ class SaverAPI:
             ts.sdata[2] = [Datapoint(d.freq, 0, 0) for d in s11]
             ts.sdata[3] = [Datapoint(d.freq, 0, 0) for d in s11]
         return ts.saves(4 if ports == 2 else 1)
+
+
+def _rgba(img: QtGui.QImage) -> np.ndarray:
+    """(height, width, 4) bytes, not premultiplied."""
+    img = img.convertToFormat(QtGui.QImage.Format.Format_RGBA8888)
+    raw = np.frombuffer(bytes(img.constBits()), np.uint8)
+    return raw.reshape(img.height(), img.bytesPerLine())[
+        :, : 4 * img.width()
+    ].reshape(img.height(), img.width(), 4)
 
 
 def _pixmap_png(pixmap: Any) -> bytes:

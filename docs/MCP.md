@@ -162,13 +162,14 @@ kautta, ja tunniste tarvitaan silti. Tunniste vaihtuu joka käynnistyksellä.
 
 ## Mitä mallilla on käytössä
 
-**Työkalut** (51) generoidaan toimintorekisteristä (`src/NanoVNASaver/MCP/api.py`, `@action`).
+**Työkalut** (58) generoidaan toimintorekisteristä (`src/NanoVNASaver/MCP/api.py`, `@action`).
 Ryhmät:
 
 - **device**: `device_list_ports`, `device_connect`, `device_disconnect`, `device_info`,
   `device_wait`, `device_set_datapoints`, `device_set_bandwidth`, `device_set_validation`,
   `device_screenshot`, `device_shell`, `device_shell_act`, `device_shell_persist`,
   `device_input`, `menu_tree`, `menu_state`, `menu_open`, `menu_press`, `menu_press_confirm` (ks. alla)
+- **paint**: `paint_show`, `paint_line`, `paint_rect`, `paint_fill`, `paint_text`, `paint_image`, `paint_screenshot` (ks. alla)
 
 **Laitteen seuranta (litevna-openvna#190).** Kun LiteVNA on kytketty, Saver seuraa sen
 USB-porttipolkua (esim. `1-1`) puolen sekunnin välein (`MCP/device_watch.py`,
@@ -298,6 +299,22 @@ paikan mukana (litevna-openvna#128). Valikkoa voi siis käyttää ilman näppäi
 
 Laite päättää, mikä painike tarvitsee hyväksynnän. `menu_press` ei koskaan ohita sitä. Vaatii laiteohjelmiston, jossa on
 `menu`-komento; vanhempi laite saa selvän virheen.
+
+### Piirto laitteen näytölle: `paint_*`
+
+Luonnos uudesta näkymästä voidaan piirtää laitteen omalle näytölle ennen koodausta (litevna-openvna#127). Kuva (480 x 320)
+on Saverin muistissa. `paint_show` tuo sen laitteelle, ja sen jälkeen jokainen piirto näkyy siellä heti.
+
+| Työkalu | Tehtävä | Lupa |
+| --- | --- | --- |
+| `paint_show` | kuva laitteen näytölle, `on=false` pois | AI-ohjaus |
+| `paint_line`, `paint_rect`, `paint_fill` | viiva, suorakaide, täyttö | AI-ohjaus |
+| `paint_text` | teksti tietokoneen fontilla (ei laitteen omalla) | AI-ohjaus |
+| `paint_image` | kuvatiedosto työhakemistosta | AI-ohjaus |
+| `paint_screenshot` | kuva; laitteella ollessaan luettuna laitteen näytöltä, ja montako pikseliä eroaa | luku |
+
+Laite palaa omaan näkymäänsä, kun laitetta painetaan, STOP painetaan, pyyhkäisy alkaa tai laitteelle lähetetään mikä tahansa
+muu komento. Laitteeseen ei tallennu mitään. Vaatii Missing Linkin laiteohjelmiston, jossa on `preview`-komento.
 
 ### Laitteen käyttöliittymän ohjaus: `device_input`
 

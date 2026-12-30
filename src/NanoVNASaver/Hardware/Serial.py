@@ -17,6 +17,7 @@
 #  You should have received a copy of the GNU General Public License
 #  along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import logging
+from collections.abc import Callable
 from threading import RLock
 
 import serial
@@ -38,6 +39,36 @@ def drain_serial(serial_port: serial.Serial):
     logger.warning("unable to drain all data")
 
 
+class PortLock:
+    """The lock of a port. `guest`: who uses the port between commands (a
+    picture drawn on the device's screen); it is asked to leave, with the
+    lock held, whenever anyone takes the lock. The guest itself uses raw."""
+
+    def __init__(self) -> None:
+        self.raw = RLock()
+        self.guest: Callable[[], None] | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if not self.raw.acquire(blocking, timeout):
+            return False
+        if self.guest is not None:
+            try:
+                self.guest()
+            except BaseException:
+                self.raw.release()  # __exit__ does not run
+                raise
+        return True
+
+    def release(self) -> None:
+        self.raw.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *_exc) -> None:
+        self.release()
+
+
 class Interface(serial.Serial):
     def __init__(self, interface_type: str, comment, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -47,7 +78,7 @@ class Interface(serial.Serial):
         self.port = None
         self.baudrate = 115200
         self.timeout = 0.05
-        self.lock = RLock()
+        self.lock = PortLock()
 
     def __str__(self) -> str:
         return f"{self.port} ({self.comment})"
