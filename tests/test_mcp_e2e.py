@@ -467,6 +467,54 @@ def test_device_input_permission_ends_on_stop_and_on_reconnect(saver):
     assert ctl.allow_input(True)                   # granting again works
 
 
+def test_device_menus_by_id(saver):
+    _, window, _ = saver
+    ctl = window.mcp.control
+    ctl.allow(True)
+    call(saver, "device_connect", {"port": "virtual"})
+    ctl.allow_input(False)
+    tree = text(call(saver, "menu_tree"))          # reading needs no permission
+    assert [m["id"] for m in tree["menus"]] == ["main", "sweep"]
+    assert text(call(saver, "menu_state"))["view"] == "closed"
+    log = window.vna.shell_log
+    before = len(log)
+    for tool, args in (("menu_open", {"menu_id": "sweep"}),
+                       ("menu_press", {"button_id": "sweep.start"}),
+                       ("menu_press_confirm", {"button_id": "restart"})):
+        assert is_error(call(saver, tool, args)), tool
+    assert len(log) == before                      # nothing reached the device
+
+    assert ctl.allow_input(True)
+    assert text(call(saver, "menu_open", {"menu_id": "sweep"}))["menu"] == "sweep"
+    state = text(call(saver, "menu_press", {"button_id": "sweep.start"}))
+    assert (state["menu"], state["button"]) == ("sweep", "sweep.start")
+    res = call(saver, "menu_press", {"button_id": "restart"})
+    assert is_error(res) and "menu_press_confirm" in res.content[0].text
+    assert is_error(call(saver, "menu_press", {"button_id": "nothing"}))
+    before = len(log)
+    res = call(saver, "menu_press", {"button_id": "restart confirm"})
+    assert is_error(res) and len(log) == before    # the word cannot be slipped in
+    assert text(call(saver, "menu_open"))["view"] == "closed"
+
+    async def decline(_ctx, _params):
+        return mcp.types.ElicitResult(action="decline")
+
+    async def accept(_ctx, params):
+        assert "restart" in params.message
+        return mcp.types.ElicitResult(action="accept", content={"ok": True})
+
+    before = len(log)
+    assert is_error(call(saver, "menu_press_confirm", {"button_id": "restart"},
+                         elicit=decline))
+    assert is_error(call(saver, "menu_press_confirm", {"button_id": "bad id"},
+                         elicit=accept))
+    assert len(log) == before
+    out = text(call(saver, "menu_press_confirm", {"button_id": "restart"},
+                    elicit=accept))
+    assert out == {"pressed": "restart"}
+    assert log[before:] == ["menu press restart confirm"]
+
+
 def test_data_at_parameter(saver):
     _, window, _ = saver
     window.mcp.control.allow(True)

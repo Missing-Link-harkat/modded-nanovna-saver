@@ -162,13 +162,13 @@ kautta, ja tunniste tarvitaan silti. Tunniste vaihtuu joka käynnistyksellä.
 
 ## Mitä mallilla on käytössä
 
-**Työkalut** (46) generoidaan toimintorekisteristä (`src/NanoVNASaver/MCP/api.py`, `@action`).
+**Työkalut** (51) generoidaan toimintorekisteristä (`src/NanoVNASaver/MCP/api.py`, `@action`).
 Ryhmät:
 
 - **device**: `device_list_ports`, `device_connect`, `device_disconnect`, `device_info`,
   `device_wait`, `device_set_datapoints`, `device_set_bandwidth`, `device_set_validation`,
   `device_screenshot`, `device_shell`, `device_shell_act`, `device_shell_persist`,
-  `device_input` (ks. alla)
+  `device_input`, `menu_tree`, `menu_state`, `menu_open`, `menu_press`, `menu_press_confirm` (ks. alla)
 
 **Laitteen seuranta (litevna-openvna#190).** Kun LiteVNA on kytketty, Saver seuraa sen
 USB-porttipolkua (esim. `1-1`) puolen sekunnin välein (`MCP/device_watch.py`,
@@ -282,6 +282,22 @@ hylätään, samoin `;`, `|`, `&`, rivinvaihdot ja muut erikoismerkit.
   (litevna-openvna#144). `cal off` ja `recall <0-4>` riittävät.
 - Painike-, kosketus- ja rulla-tapahtumat (`input key|ptr|wheel`) eivät ole `device_shell`-komentoja. Ne lähetetään
   erillisellä työkalulla `device_input` (ks. alla).
+
+### Laitteen valikot tunnisteilla: `menu_*`
+
+Laitteen omilla valikoilla ja painikkeilla on pysyvät tunnisteet (esim. `sweep.cal`), jotka eivät muutu otsikon, kielen tai
+paikan mukana (litevna-openvna#128). Valikkoa voi siis käyttää ilman näppäinpainallusten laskemista.
+
+| Työkalu | Tehtävä | Lupa |
+| --- | --- | --- |
+| `menu_tree` | kaikki valikot: tunniste, tyyppi, otsikko, `needs_confirmation` | luku |
+| `menu_state` | mikä näkymä tai valikko on auki ja mikä painike on korostettu | luku |
+| `menu_open` | avaa valikon, tyhjä tunniste sulkee valikot | AI-ohjaus ja käyttöliittymän ohjaus |
+| `menu_press` | painaa painiketta, sama kuin valinta laitteella | AI-ohjaus ja käyttöliittymän ohjaus |
+| `menu_press_confirm` | painaa painiketta, jonka laite on merkinnyt riskialttiiksi (uudelleenkäynnistys, USB-tila, kalibrointi) | samat, ja käyttäjä hyväksyy jokaisen kerran |
+
+Laite päättää, mikä painike tarvitsee hyväksynnän. `menu_press` ei koskaan ohita sitä. Vaatii laiteohjelmiston, jossa on
+`menu`-komento; vanhempi laite saa selvän virheen.
 
 ### Laitteen käyttöliittymän ohjaus: `device_input`
 

@@ -246,6 +246,20 @@ def render_screen(
     return img
 
 
+# A part of the firmware's menus, as `menu tree` prints them
+MENUS = {
+    "main": (
+        "close back - CLOSE",
+        "sweep menu - SWEEP",
+        "restart action confirm RESTART",
+    ),
+    "sweep": (
+        "sweep.back back - BACK",
+        "sweep.start action - START",
+    ),
+}
+
+
 class VirtualVNA(VNA):
     name = "VirtualVNA"
     valid_datapoints = (101, 201, 401, 51, 11)
@@ -261,6 +275,7 @@ class VirtualVNA(VNA):
         self._file: Touchstone | None = None
         self._rng = np.random.default_rng(1)
         self.shell_log: list[str] = []
+        self.menu_open: tuple[str, str] | None = None  # menu id, button id
         self.noise = 0.0005
         self.segment_delay = 0.05
         if SOURCE:
@@ -286,10 +301,60 @@ class VirtualVNA(VNA):
             yield "sweeps: 0 late: 0"
         elif command == "sweep" and len(words) == 1:
             yield f"{self._start} {self._stop} 101"
+        elif words and words[0] == "menu":
+            yield from self._menu(words[1:])
         elif words and words[0] == "bogus":
             yield "?unknown command: bogus"
         else:
             yield f"ok: {command}"
+
+    def _menu(self, args: list[str]):
+        """The firmware's `menu` command (litevna-openvna#128) with a few
+        of its menus."""
+        buttons = {
+            b.split()[0]: (menu, b.split()[1], b.split()[2] == "confirm")
+            for menu, rows in MENUS.items()
+            for b in rows
+        }
+        if args == ["tree"]:
+            for menu, rows in MENUS.items():
+                yield f"[{menu}]"
+                yield from rows
+            return
+        if args == ["state"]:
+            if self.menu_open:
+                yield "view=menu menu={} button={}".format(*self.menu_open)
+            else:
+                yield "view=closed"
+            return
+        if args == ["close"]:
+            self.menu_open = None
+        elif len(args) == 2 and args[0] == "open":
+            if args[1] not in MENUS:
+                yield "?menu: no such menu (menu tree lists them)"
+                return
+            self.menu_open = (args[1], MENUS[args[1]][0].split()[0])
+        elif args[:1] == ["press"] and args[2:] in ([], ["confirm"]):
+            if args[1] not in buttons:
+                yield "?menu: no such button (menu tree lists them)"
+                return
+            menu, kind, confirm = buttons[args[1]]
+            if confirm and len(args) == 2:
+                yield (
+                    "?menu: this one restarts, cuts the connection or changes"
+                    " the calibration: menu press <id> confirm"
+                )
+                return
+            if kind == "menu":
+                self.menu_open = (args[1], MENUS[args[1]][0].split()[0])
+            elif kind == "back":
+                self.menu_open = None
+            else:
+                self.menu_open = (menu, args[1])
+        else:
+            yield "?usage: menu tree | state | open <id> | close | press <id> [confirm]"
+            return
+        yield "ok"
 
     def init_features(self) -> None:
         self.features.add("Customizable data points")

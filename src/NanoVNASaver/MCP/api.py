@@ -44,7 +44,7 @@ from ..RFTools import Datapoint
 from ..Settings.Sweep import SweepMode
 from ..Touchstone import Touchstone
 from .bridge import Pending
-from . import shell_allowlist
+from . import device_menu, shell_allowlist
 from .device_watch import MAX_WAIT_S, DeviceWatch
 from .registry import Risk, action
 
@@ -96,6 +96,14 @@ def _confirm_shell(command: str, **_: Any) -> str:
     except shell_allowlist.ShellRefused as exc:
         raise ActionError(str(exc)) from exc
     return shell_allowlist.confirm_text(command)
+
+
+
+def _confirm_menu(button_id: str, **_: Any) -> str:
+    try:
+        return device_menu.confirm_text(button_id)
+    except device_menu.MenuError as exc:
+        raise ActionError(str(exc)) from exc
 
 
 MAX_SHELL_OUTPUT = 4000
@@ -493,20 +501,8 @@ class SaverAPI:
 
     def _send(self, cmd: str) -> dict:
         """Send one already validated command to the firmware shell."""
-        self._require_device()
-        self._require_idle()
-        if not self._our_firmware():
-            raise ActionError(
-                "device_shell toimii vain Missing Linkin laiteohjelmistolla "
-                "(version-vastauksessa 'proto 1.x'). Tämä laite ei ole sellainen."
-            )
         started = time.monotonic()
-        try:
-            lines = list(self.app.vna.exec_command(cmd))
-        except OSError as exc:
-            raise ActionError(
-                f"Laite ei vastannut komentoon '{cmd}' ajoissa: {exc}"
-            ) from exc
+        lines = self._exec(cmd)
         output = "\n".join(lines)
         truncated = len(output) > MAX_SHELL_OUTPUT
         return {
@@ -516,6 +512,132 @@ class SaverAPI:
             "error": any(ln.startswith("?") for ln in lines),
             "ms": round((time.monotonic() - started) * 1000),
         }
+
+    def _exec(self, cmd: str) -> list[str]:
+        """The answer lines to one already validated command."""
+        self._require_device()
+        self._require_idle()
+        if not self._our_firmware():
+            raise ActionError(
+                "device_shell toimii vain Missing Linkin laiteohjelmistolla "
+                "(version-vastauksessa 'proto 1.x'). Tämä laite ei ole sellainen."
+            )
+        try:
+            return list(self.app.vna.exec_command(cmd))
+        except OSError as exc:
+            raise ActionError(
+                f"Laite ei vastannut komentoon '{cmd}' ajoissa: {exc}"
+            ) from exc
+
+    # --- the device's own menus (litevna-openvna#128) ---------------------
+
+    def _menu_state(self) -> dict:
+        return device_menu.parse_state(self._exec("menu state"))
+
+    @action(
+        "menu_tree",
+        risk=Risk.READ,
+        category="device",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+    )
+    def menu_tree(self) -> dict:
+        """All menus of the device's own user interface:
+        {menus: [{id, buttons: [{id, kind, label, needs_confirmation}]}]},
+        the main menu first. kind: menu = opens the menu with the same id,
+        action = does something, back = closes the menu. The ids are fixed;
+        the labels may change. Use them with menu_open and menu_press.
+        Needs the Missing Link firmware and no running sweep."""
+        try:
+            return {"menus": device_menu.parse_tree(self._exec("menu tree"))}
+        except device_menu.MenuError as exc:
+            raise ActionError(str(exc)) from exc
+
+    @action(
+        "menu_state",
+        risk=Risk.READ,
+        category="device",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=30.0,
+    )
+    def menu_state(self) -> dict:
+        """What the device's user interface shows now: {view, menu, button,
+        from_pc}. view: closed (the chart), menu, screen (a full-screen
+        view), text or number (an editor), usb (USB storage or charging).
+        menu and button: the open menu and the highlighted button, null
+        elsewhere. from_pc: the menus were loaded from a computer."""
+        try:
+            return self._menu_state()
+        except device_menu.MenuError as exc:
+            raise ActionError(str(exc)) from exc
+
+    @action(
+        "menu_open",
+        risk=Risk.ACT,
+        category="device",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=30.0,
+        ui_permission=True,
+    )
+    def menu_open(self, menu_id: str = "") -> dict:
+        """Open a menu on the device's screen by its id from menu_tree, e.g.
+        "sweep.cal"; an empty id closes the menus. Changes no setting.
+        Returns the new state as menu_state does. Refused while a
+        full-screen view is open on the device. Needs AI control and the
+        separate UI-control permission, as device_input does."""
+        try:
+            cmd = device_menu.command("open", menu_id) if menu_id else "menu close"
+            device_menu.check(self._exec(cmd))
+            return self._menu_state()
+        except device_menu.MenuError as exc:
+            raise ActionError(str(exc)) from exc
+
+    @action(
+        "menu_press",
+        risk=Risk.ACT,
+        category="device",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        timeout=60.0,
+        ui_permission=True,
+    )
+    def menu_press(self, button_id: str) -> dict:
+        """Press one button of the device's menus by its id from menu_tree;
+        the same as selecting it on the device, so it can change and store
+        a setting (language, theme, averages). Returns the state after it
+        as menu_state does: with view screen, text or number something is
+        waiting on the device (device_screenshot shows it, device_input
+        answers it). Buttons with needs_confirmation are refused here: use
+        menu_press_confirm. Needs AI control and the separate UI-control
+        permission, as device_input does."""
+        try:
+            device_menu.check(self._exec(device_menu.command("press", button_id)))
+            return self._menu_state()
+        except device_menu.MenuError as exc:
+            raise ActionError(str(exc)) from exc
+
+    @action(
+        "menu_press_confirm",
+        risk=Risk.PERSIST,
+        category="device",
+        gui=("MCP only: no Saver control (the device's own user interface)",),
+        confirm=_confirm_menu,
+        timeout=60.0,
+        ui_permission=True,
+    )
+    def menu_press_confirm(self, button_id: str) -> dict:
+        """Press a button that menu_tree marks needs_confirmation (restart,
+        boot menu, USB mode, manual calibration ...). The user confirms
+        every call. The device may restart or its serial port may go away,
+        and then only a human at the device can bring it back: check with
+        device_info. Returns {pressed}. Needs AI control and the separate
+        UI-control permission too."""
+        try:
+            device_menu.check(
+                self._exec(device_menu.command("press", button_id, True))
+            )
+        except device_menu.MenuError as exc:
+            raise ActionError(str(exc)) from exc
+        return {"pressed": button_id}
 
     @action(
         "device_shell",
