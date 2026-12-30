@@ -488,6 +488,17 @@ def test_device_menus_by_id(saver):
     assert text(call(saver, "menu_open", {"menu_id": "sweep"}))["menu"] == "sweep"
     state = text(call(saver, "menu_press", {"button_id": "sweep.start"}))
     assert (state["menu"], state["button"]) == ("sweep", "sweep.start")
+    real = window.vna.exec_command                 # a press that measures
+
+    def busy(command, wait=0.0):
+        if command == "menu state":
+            raise OSError("too many retries")
+        return real(command, wait)
+
+    window.vna.exec_command = busy
+    out = text(call(saver, "menu_press", {"button_id": "sweep.start"}))
+    window.vna.exec_command = real
+    assert out["pressed"] == "sweep.start" and out["view"] is None
     res = call(saver, "menu_press", {"button_id": "restart"})
     assert is_error(res) and "menu_press_confirm" in res.content[0].text
     assert is_error(call(saver, "menu_press", {"button_id": "nothing"}))
