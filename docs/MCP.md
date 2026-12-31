@@ -90,6 +90,25 @@ claude mcp add litevna-testikone -- ssh -T -o BatchMode=yes \
 - `ServerAliveInterval`: jos verkko katkeaa, asiakas huomaa sen noin 45 sekunnissa.
 - `--headless` asettaa Qt:n offscreen-tilaan, joten etäkoneella ei tarvita näyttöä.
 
+**Etäkone hyppykoneen takana.** Jos etäkoneelle pääsee vain toisen koneen kautta, lisää
+`-J <hyppykone>` (osoite tai ssh-alias tiedostosta `~/.ssh/config`). Jos avain ei ole
+oletuspaikassa, anna se valitsimilla `-i <avaintiedosto> -o IdentitiesOnly=yes`.
+
+```bash
+claude mcp add litevna-testikone -- ssh -T -o BatchMode=yes \
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  -J <hyppykone> <käyttäjä>@<etäkone> \
+  <python> -m NanoVNASaver --headless --mcp stdio
+```
+
+`<python>` on etäkoneen venvin tulkki, johon Saver on asennettu (esim.
+`~/venv/bin/python`). Stdio SSH:n yli ei tarvitse tunnistetta: pääsy rajataan
+SSH-avaimella. Avaimen voi rajata etäkoneen `authorized_keys`-tiedostossa `from=`-ehdolla
+hyppykoneen osoitteeseen. Yhteyden voi tarkistaa ensin ilman MCP:tä:
+`ssh -J <hyppykone> <käyttäjä>@<etäkone> <python> -m NanoVNASaver --version`.
+Etäkoneen isäntäavaimen pitää olla jo `known_hosts`-tiedostossa, koska `BatchMode=yes`
+ei kysy sen hyväksymistä.
+
 stdoutiin menee vain JSON-RPC. Saver siirtää kaiken muun tulosteen stderriin heti
 käynnistyksen alussa (`MCP/stdio_wire.py`). Tähän kuuluvat print-lauseet sekä Qt:n ja
 C-kirjastojen viestit. Claude Code näyttää stderrin MCP-lokissa. Debug-lokin saa valitsimella
@@ -97,7 +116,8 @@ C-kirjastojen viestit. Claude Code näyttää stderrin MCP-lokissa. Debug-lokin 
 
 Kun yhteys katkeaa, Saver vapauttaa laitteen ja sammuu itse. Tämä tapahtuu, kun stdin
 sulkeutuu (ssh päättyy) tai prosessi saa SIGTERMin tai SIGHUPin: pyyhkäisy pysäytetään,
-sarjaportti suljetaan ja paluukoodi on 0. Testi: `tests/test_mcp_stdio.py`.
+sarjaportti suljetaan ja paluukoodi on 0. Testi: `tests/test_mcp_stdio.py` (myös
+`initialize` + `tools/list` ilman laitetta, kuten asiakas tekee ensimmäiseksi).
 Jos verkko katkeaa niin, ettei etäkone huomaa sitä, sshd pitää Saverin käynnissä TCP:n
 aikakatkaisuun asti. Etäkoneen `/etc/ssh/sshd_config`:iin kannattaa siksi lisätä
 `ClientAliveInterval 15` ja `ClientAliveCountMax 3`. Laitelukko (litevna-openvna#188,
@@ -121,6 +141,15 @@ claude mcp add --transport http litevna-testikone http://127.0.0.1:8765/mcp \
 
 HTTP kuuntelee etäkoneella vain osoitteessa 127.0.0.1, joten siihen pääsee vain tunnelin
 kautta, ja tunniste tarvitaan silti. Tunniste vaihtuu joka käynnistyksellä.
+Hyppykoneen kautta tunneli avataan samoin:
+`ssh -N -J <hyppykone> -L 8765:127.0.0.1:8765 <käyttäjä>@<etäkone>`.
+
+| | stdio SSH:n yli | HTTP + tunneli |
+|---|---|---|
+| Saverin käynnistys | asiakas käynnistää, yksi prosessi per yhteys | käynnissä etäkoneella valmiiksi |
+| tunniste | ei tarvita (SSH-avain riittää) | `<token>` luetaan etäkoneelta, vaihtuu joka käynnistyksellä |
+| yhteyden katketessa | Saver vapauttaa laitteen ja sammuu | Saver jää käyntiin |
+| useampi asiakas | ei | kyllä |
 
 ## Turvallisuus
 
